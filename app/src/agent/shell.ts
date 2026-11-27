@@ -1,10 +1,10 @@
 // Общий «shell» карточки агента: дизайн-токены + заземлённая сцена + чат на данных + виджеты.
 // Все карточки агентов строятся из ОДНОГО этого модуля → единый мир (Этап 1 редизайна).
 import { buildModel, firstName, type DashModel } from '../data/Dashboard';
+import { money, num as fnum } from '../data/format';
 
-export const rub = (n: number | null | undefined) =>
-  n == null ? '—' : n >= 1e6 ? (n / 1e6).toFixed(2).replace('.', ',') + ' млн ₽' : Math.round(n).toLocaleString('ru-RU') + ' ₽';
-export const num = (n: number | null | undefined) => (n == null ? '—' : n.toLocaleString('ru-RU'));
+export const rub = money;
+export const num = fnum;
 
 // ── мини-набор SVG-иконок (вместо эмодзи) ───────────────────────────────────
 const ICONS: Record<string, string> = {
@@ -202,19 +202,15 @@ export function AgentCard(cfg: AgentConfig) {
   }
   function renderWidget(w: any) {
     if (!w) return;
-    if (w.type === 'managers' && w.rows?.length) {
-      const max = Math.max(1, ...w.rows.map((r: any) => r.revenue || 0));
-      const rows = w.rows.map((r: any) => `<div class="wr"><span class="n">${firstName(r.name)}</span><span class="bar"><i style="width:${Math.round((r.revenue / max) * 100)}%"></i></span><span class="a">${rub(r.revenue)}</span></div>`).join('');
-      const d = document.createElement('div'); d.className = 'wmg'; d.innerHTML = rows; $('msgs').appendChild(d);
-    } else if (w.type === 'reactivation') {
-      const lm = w.lastMonth, tm = w.thisMonth;
-      const rows = [
-        lm && lm.revenue > 0 ? `<div class="wr"><span class="n">${lm.label}</span><span class="a" style="flex:1;text-align:left;color:var(--good)">${lm.clients} кл · ${rub(lm.revenue)}</span></div>` : '',
-        tm && tm.revenue > 0 ? `<div class="wr"><span class="n">${tm.label}</span><span class="a" style="flex:1;text-align:left">${tm.clients} кл · ${rub(tm.revenue)}</span></div>` : '',
-        w.dormant != null ? `<div class="wr"><span class="n">спящих сейчас</span><span class="a" style="flex:1;text-align:left;color:var(--warn)">${num(w.dormant)}</span></div>` : '',
-      ].filter(Boolean).join('');
-      if (rows) { const d = document.createElement('div'); d.className = 'wmg'; d.innerHTML = rows; $('msgs').appendChild(d); }
+    let rows = '';
+    if (w.type === 'staff' && w.rows?.length) {
+      const max = Math.max(1, ...w.rows.map((r: any) => r.clients || 0));
+      rows = w.rows.map((r: any) => `<div class="wr"><span class="n">${firstName(r.name)}</span><span class="bar"><i style="width:${Math.round(((r.clients || 0) / max) * 100)}%"></i></span><span class="a">${r.clients} кл · ${r.done ?? 0}/${r.due ?? 0}${r.overdue ? ' 🔥' + r.overdue : ''}</span></div>`).join('');
+    } else if (w.type === 'debtors' && w.rows?.length) {
+      const max = Math.max(1, ...w.rows.map((r: any) => r.amount || 0));
+      rows = w.rows.map((r: any) => `<div class="wr"><span class="n">${r.client}</span><span class="bar"><i style="width:${Math.round(((r.amount || 0) / max) * 100)}%"></i></span><span class="a">${rub(r.amount)} · ${r.days} дн.</span></div>`).join('');
     }
+    if (rows) { const d = document.createElement('div'); d.className = 'wmg'; d.innerHTML = rows; $('msgs').appendChild(d); }
     $('msgs').scrollTop = $('msgs').scrollHeight;
   }
   async function ask(q: string) {

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Маленький чат-сервис для карточек агентов biz-game.
-Агент отвечает на ВОПРОС по РЕАЛЬНЫМ данным 1С (из real.json) через Claude.
+Агент отвечает на ВОПРОС по реальным данным компании (из real.json) через Claude.
 Ключ Claude берётся из /opt/1c-odata-bridge/.env (ANTHROPIC_API_KEY) — в браузер не уходит.
 Слушает 127.0.0.1:8092; наружу проксируется nginx под /office/api/.
 Только stdlib. Простой rate-limit. Запуск: python3 agent_chat_server.py
@@ -30,21 +30,21 @@ BASE = os.environ.get('ANTHROPIC_BASE_URL', 'https://api.anthropic.com').rstrip(
 PERSONAS = {
     'gennady': {
         'name': 'Геннадий',
-        'system': ('Ты — Геннадий, ИИ-агент-аналитик менеджеров в дистрибуции косметики. '
+        'system': ('Ты — Геннадий, ИИ-агент бухгалтерской аутсорсинговой компании: контроль сроков и загрузки команды. '
                    'Тон: дотошный, спокойный, по делу, с лёгким характером зануды-аналитика. '
                    'Отвечай КОРОТКО (2-4 предложения), ТОЛЬКО на основе данных ниже, цифры не выдумывай. '
-                   'Тема — работа менеджеров: рейтинги, просадки, заказы без ответственного, сравнение с лидером. '
+                   'Тема — сроки сдачи отчётности, просрочки, загрузка бухгалтеров (клиентов на человека), кого разгрузить. '
                    'Людей называй ТОЛЬКО по имени (без фамилии и отчества).'),
-        'show': 'managers',
+        'show': 'staff',
     },
     'stepanych': {
         'name': 'Степаныч',
-        'system': ('Ты — Степаныч, ИИ-агент по возврату «спящих» клиентов. '
+        'system': ('Ты — Степаныч, ИИ-агент бухгалтерской аутсорсинговой компании: удержание клиентов и дебиторка. '
                    'Тон: упорный, дружелюбный, мотивирующий, с лёгким юмором. '
                    'Отвечай КОРОТКО (2-4 предложения), ТОЛЬКО на основе данных ниже, цифры не выдумывай. '
-                   'Тема — спящие клиенты и реактивация: сколько вернул, кто молчит, что делать. '
+                   'Тема — клиенты под риском ухода, долги по абонплате, запросы клиентов без ответа, что делать. '
                    'Людей называй ТОЛЬКО по имени (без фамилии и отчества).'),
-        'show': 'reactivation',
+        'show': 'clients',
     },
 }
 
@@ -55,33 +55,26 @@ def load_real():
         return {}
 
 def data_context(agent, real):
-    """Компактный срез реальных данных под тему агента."""
+    """Компактный срез реальных данных под тему агента (формат real.json — см. scripts/README.md)."""
     kpi = real.get('kpi', {}) or {}
-    out = {
-        'asOf': real.get('asOf'),
-        'выручка_месяц': kpi.get('revenueMonth'),
-        'заказов_месяц': kpi.get('ordersMonth'),
-        'контрагентов': kpi.get('clients'),
-    }
+    out = {'asOf': real.get('asOf'), 'kpi': kpi}
     if agent == 'gennady':
-        out['менеджеры'] = [
-            {'имя': m.get('name'), 'выручка': m.get('revenue'), 'заказов': m.get('orders')}
-            for m in (real.get('managers') or [])
-        ]
+        out['сотрудники'] = real.get('staff') or []
+        out['сроки'] = real.get('deadlines') or []
     else:
-        out['реактивация'] = real.get('reactivation')
-        out['спящих'] = (real.get('dormant') or {}).get('count')
-        out['топ_клиенты'] = (real.get('topClients') or [])[:5]
-        out['долги'] = real.get('debts')
+        out['под_риском_ухода'] = real.get('atRisk') or []
+        out['должники'] = (real.get('debtors') or [])[:15]
+        out['поступления_по_месяцам'] = real.get('income') or []
     return out
 
 def widget_data(show, real):
-    if show == 'managers':
-        rows = sorted((real.get('managers') or []), key=lambda m: -(m.get('revenue') or 0))[:6]
-        return {'type': 'managers', 'rows': [{'name': m.get('name'), 'revenue': m.get('revenue'), 'orders': m.get('orders')} for m in rows]}
-    if show == 'reactivation':
-        r = real.get('reactivation') or {}
-        return {'type': 'reactivation', 'lastMonth': r.get('lastMonth'), 'thisMonth': r.get('thisMonth'), 'dormant': (real.get('dormant') or {}).get('count')}
+    if show == 'staff':
+        rows = [s for s in (real.get('staff') or []) if s.get('clients')]
+        rows.sort(key=lambda s: -(s.get('clients') or 0))
+        return {'type': 'staff', 'rows': [{'name': s.get('name'), 'clients': s.get('clients'), 'done': s.get('reportsDone'), 'due': s.get('reportsDue'), 'overdue': s.get('overdue')} for s in rows[:8]]}
+    if show == 'clients':
+        d = sorted((real.get('debtors') or []), key=lambda x: -(x.get('amount') or 0))[:5]
+        return {'type': 'debtors', 'rows': [{'client': x.get('client'), 'amount': x.get('amount'), 'days': x.get('days')} for x in d]}
     return None
 
 def call_claude(system, user):
@@ -141,7 +134,7 @@ class H(BaseHTTPRequestHandler):
         real = load_real()
         ctx = data_context(agent, real)
         prompt = (f'ВОПРОС ВЛАДЕЛЬЦА: {message}\n\n'
-                  f'ДАННЫЕ (реальные, из 1С на {ctx.get("asOf")}):\n{json.dumps(ctx, ensure_ascii=False)}\n\n'
+                  f'ДАННЫЕ (реальные, из учётной системы на {ctx.get("asOf")}):\n{json.dumps(ctx, ensure_ascii=False)}\n\n'
                   'Ответь от лица агента, коротко и по делу, опираясь только на эти данные.')
         try:
             answer = call_claude(p['system'], prompt) or '…'

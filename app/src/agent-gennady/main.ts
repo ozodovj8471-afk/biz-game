@@ -1,31 +1,30 @@
-import { AgentCard, rub } from '../agent/shell';
+import { AgentCard } from '../agent/shell';
 import { firstName } from '../data/Dashboard';
 
 AgentCard({
   id: 'gennady',
   name: 'Геннадий',
-  role: 'аналитик менеджеров',
+  role: 'контроль сроков и загрузки',
   iconName: 'users',
   assets: 'assets/agent/gennady/',
   idleFrames: 8,
-  presets: ['Кто лидер?', 'Кого подтянуть?', 'Заказы без менеджера?', 'Как команда в этом месяце?'],
+  presets: ['Что горит по срокам?', 'Кто перегружен?', 'У кого просрочки?', 'Кому передать клиентов?'],
   stats: (m) => {
-    const h = (m.managers?.list || []).filter((x) => !/админ|систем/i.test(x.name));
-    const s = [...h].sort((a, b) => b.revenue - a.revenue);
-    const lead = s[0], lag = s[s.length - 1];
+    const accs = m.staff.list.filter((x) => x.role === 'accountant');
+    const heavy = [...accs].sort((a, b) => b.clients - a.clients)[0];
+    const next = m.deadlines.list.find((d) => new Date(d.date).getTime() >= Date.now() - 86400000);
     return [
-      { k: 'Специализация', v: 'Разбор работы менеджеров' },
-      { k: 'Команда', v: h.length ? `${h.length} менеджеров` : '—' },
-      { k: 'Лидер месяца', v: lead ? `${firstName(lead.name)} · ${rub(lead.revenue)}` : '—', tone: 'good' },
-      { k: 'На разбор', v: lag ? `${firstName(lag.name)} · ${rub(lag.revenue)}` : '—', tone: 'warn' },
+      { k: 'Специализация', v: 'Сроки отчётности и загрузка команды' },
+      { k: 'Ближайший срок', v: next ? `${next.title} · ${next.done}/${next.total}` : '—', tone: 'warn' },
+      { k: 'Просрочено', v: m.reports.overdue != null ? String(m.reports.overdue) : '—', tone: m.reports.overdue ? 'warn' : 'good' },
+      { k: 'Самый загруженный', v: heavy ? `${firstName(heavy.name)} · ${heavy.clients} клиентов` : '—' },
     ];
   },
   skills: [
-    { icon: 'chart', label: 'рейтинг по выручке' },
-    { icon: 'users', label: 'разбор команды' },
-    { icon: 'ghost', label: 'заказы без хозяина' },
-    { icon: 'scale', label: 'сравнение с лидером' },
+    { icon: 'chart', label: 'календарь сдачи' },
+    { icon: 'users', label: 'загрузка бухгалтеров' },
+    { icon: 'ghost', label: 'находит просрочки' },
+    { icon: 'scale', label: 'перераспределение' },
   ],
   next: { href: './agent-stepanych.html', label: 'Степаныч' },
 });
-

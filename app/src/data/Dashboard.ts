@@ -1,258 +1,376 @@
-// Dashboard model — assembles a tycoon-style data model from the real 1C
-// snapshot (where available, tagged "1С") + plausible demo fill (tagged "демо").
-// Swap demo fill for real queries as the 1C/CRM seam fills in.
+// Модель дашборда бухгалтерской аутсорсинговой компании.
+// Источник — assets/data/real.json (снапшот из учётной системы, см. scripts/README.md).
+// Каждый блок, которого нет в снапшоте, заполняется ДЕМО-данными и помечается «демо»,
+// чтобы собственник всегда видел, где реальные цифры, а где пример.
 import { type OwnerTask, type Priority } from './Briefing';
+import { BUSINESS, STAFF, DEADLINES, DEMO_FEES, type StaffRole } from '../config/business';
+import { money, num, pct, plural } from './format';
 
-export interface ManagerStat { name: string; orders: number; revenue: number }
-export interface ReactPeriod { label: string; revenue: number; orders: number; clients: number }
-export interface DebtItem { name: string; amount: number; overdue: number }
+// ── типы ──────────────────────────────────────────────────────────────────────
+export interface StaffStat {
+  name: string;
+  role: StaffRole;
+  title: string;
+  clients: number;     // клиентов на ведении
+  reportsDue: number;  // отчётов к сдаче в этом месяце
+  reportsDone: number; // уже сдано
+  overdue: number;     // просрочено
+  fees: number;        // абонплата его клиентов в месяц
+  requests: number;    // открытых запросов клиентов
+}
+export interface Deadline { date: string; title: string; total: number; done: number }
+export interface Debtor { client: string; amount: number; days: number; accountant?: string }
+export interface RiskClient { client: string; reason: string; fee: number; accountant?: string }
+export interface IncomePoint { label: string; billed: number; paid: number }
+export type BizEventType = 'report' | 'payment' | 'client_new' | 'docs' | 'request';
+export interface BizEvent { type: BizEventType; text: string; staff?: string; amount?: number }
+
 export interface DashModel {
   company: string;
+  tagline: string;
   day: number;
   asOf: string;
   source: string;
-  live: boolean;  // real.json loaded with real 1C KPIs (vs. no connection → demo)
-  fresh: boolean; // snapshot asOf is today (else data is stale)
-  generatedAt: string; // точное время сборки снапшота (UTC ISO) — для маячка «1С»
-  bitrix: { lastSync: string | null; errors: number; totalSynced: number } | null; // статус моста 1С→Битрикс
-  revenue: { today: number | null; week: number | null; month: number | null; forecast: number | null; plan: number | null; daysElapsed: number | null; daysInMonth: number | null; real: boolean; series7: { d: string; v: number }[] };
-  orders: { today: number | null; month: number | null; avgCheck: number | null; real: boolean };
-  clients: { total: number | null; active: number | null; real: boolean };
-  dormant: number | null; // спящих клиентов (из правил моста), для терминала Степаныча
-  debts: { total: number | null; count: number | null; prevTotal: number | null; real: boolean };
-  managers: { list: ManagerStat[]; real: boolean };
-  topClients: { name: string; orders: number; revenue: number }[];
-  recentOrders: { number: string; date: string; sum: number; client: string }[];
-  reactivation: { lastMonth: ReactPeriod | null; thisMonth: ReactPeriod | null } | null;
-  tasks: { today: OwnerTask[]; yesterday: OwnerTask[] };
+  live: boolean;  // real.json загружен и содержит реальные KPI
+  fresh: boolean; // снапшот сегодняшний
+  generatedAt: string;
+  money: { billed: number | null; paid: number | null; plan: number | null; forecast: number | null; series: IncomePoint[]; real: boolean };
+  clients: { active: number | null; new: number | null; lost: number | null; avgFee: number | null; real: boolean };
+  debts: { total: number | null; count: number | null; list: Debtor[]; real: boolean };
+  reports: { due: number | null; done: number | null; overdue: number | null; real: boolean };
+  deadlines: { list: Deadline[]; real: boolean };
+  requests: { open: number | null; overdue: number | null; real: boolean };
+  staff: { list: StaffStat[]; real: boolean };
+  risk: { list: RiskClient[]; real: boolean };
+  events: BizEvent[];
+  tasks: { today: OwnerTask[] };
 }
 
+// Формат real.json (все поля необязательны — чего нет, то будет «демо»).
 export interface Snapshot {
-  asOf?: string;
-  generatedAt?: string;
-  bitrix?: { lastSync?: string; updated?: number; errors?: number; totalSynced?: number };
+  asOf?: string;          // 'дд.мм.гггг'
+  generatedAt?: string;   // ISO
   source?: string;
+  company?: string;
   kpi?: {
-    ordersMonth?: number; clients?: number; ordersToday?: number; revenueMonth?: number | null;
-    avgCheck?: number; forecastMonth?: number; daysElapsed?: number; daysInMonth?: number;
-    activeClientsMonth?: number; planMonth?: number | null;
+    clientsActive?: number; clientsNew?: number; clientsLost?: number;
+    billedMonth?: number; paidMonth?: number; planMonth?: number | null;
+    reportsDue?: number; reportsDone?: number; reportsOverdue?: number;
+    requestsOpen?: number; requestsOverdue?: number;
   };
-  managers?: { name: string; orders: number; revenue: number }[];
-  topClients?: { name: string; orders: number; revenue: number }[];
-  recentOrders?: { number: string; date: string; sum: number; client: string }[];
-  debts?: { total: number; count?: number; prevTotal?: number | null; asOf?: string };
-  dormant?: { count: number };
-  reactivation?: { lastMonth?: ReactPeriod; thisMonth?: ReactPeriod; matchedCompanies?: number };
-  brandTrend?: { brand: string; dropPct: number; proj: number; prev: number };
-  revenue7?: { d: string; v: number }[];
+  income?: IncomePoint[];
+  staff?: Partial<StaffStat>[];
+  deadlines?: Deadline[];
+  debtors?: Debtor[];
+  atRisk?: RiskClient[];
+  events?: BizEvent[];
   tasks?: OwnerTask[];
 }
 
-// Имя без фамилии. В 1С пользователи хранятся как «Фамилия Имя Отчество»,
-// поэтому имя — второй токен. Для односложных («Администратор») и демо
-// («Менеджер 1») возвращаем как есть.
+/** «Фамилия Имя Отчество» → «Имя»; одиночные имена — как есть. */
 export function firstName(full: string): string {
   const t = (full || '').trim().split(/\s+/);
   if (t.length < 2) return t[0] || '';
-  if (/^\d+$/.test(t[1])) return full; // «Менеджер 1» → не резать
+  if (/^\d+$/.test(t[1])) return full;
   return t[1];
 }
 
-const rnd = (a: number, b: number) => Math.floor(a + Math.random() * (b - a));
-const DOW = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+/** Сотрудники, которые ведут клиентов (у них есть отчёты и загрузка). */
+export const isDoer = (r: StaffRole) => r === 'accountant' || r === 'chief' || r === 'payroll';
 
-// Actionable insights computed from real per-manager numbers.
-function managerInsights(list: ManagerStat[]): OwnerTask[] {
-  const out: OwnerTask[] = [];
-  const rub = (n: number) => Math.round(n).toLocaleString('ru-RU') + ' ₽';
-  const withAvg = list.map((m, i) => ({ ...m, i, avg: m.revenue / Math.max(1, m.orders) }));
-  const humans = withAvg.filter((m) => !/админ|систем/i.test(m.name));
-  if (humans.length >= 2) {
-    const maxOrders = Math.max(...humans.map((m) => m.orders));
-    const topAvg = Math.max(...humans.map((m) => m.avg));
-    const low = [...humans].sort((a, b) => a.avg - b.avg)[0];
-    // many orders but the lowest average check → small-deal pattern
-    if (low.orders >= maxOrders * 0.75 && low.avg < topAvg * 0.7) {
-      out.push({
-        id: 'i-avg', priority: 'med', icon: '🧮',
-        title: `Мелкие чеки: ${firstName(low.name)}`,
-        detail: `${low.orders} заказов, но средний чек ${rub(low.avg)} (у лидера ~${rub(topAvg)}). Много мелких сделок — теряем маржу.`,
-        action: 'Разобрать ассортимент, поднять средний чек/допродажи',
-        managerIndex: low.i, source: '1С',
-      });
-    }
-  }
-  const sys = withAvg.find((m) => /админ|систем/i.test(m.name));
-  if (sys && sys.orders > 0) {
-    out.push({
-      id: 'i-sys', priority: 'high', icon: '🕵️',
-      title: `${sys.orders} заказов без менеджера`,
-      detail: `${sys.orders} заказов на ${rub(sys.revenue)} оформлены под системным аккаунтом «${sys.name}» — не закреплены за людьми, выпадают из мотивации и аналитики.`,
-      action: 'Назначить ответственных менеджеров на эти заказы',
-      managerIndex: sys.i, source: '1С',
-    });
-  }
-  return out;
+// ── демо-данные (стабильные в течение дня: сид от даты) ───────────────────────
+function rng(seedStr: string) {
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) h = Math.imul(h ^ seedStr.charCodeAt(i), 16777619);
+  return () => {
+    h += 0x6d2b79f5;
+    let t = h;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
-// Брифинг собственника: «на что обратить внимание сегодня» — из реальных данных
-// (дебиторка/спящие/тренд брендов из моста, крупная сделка и менеджеры из заказов).
-const rubT = (n: number) => Math.round(n).toLocaleString('ru-RU') + ' ₽';
-function ownerBrief(snap: Snapshot, managers: ManagerStat[]): OwnerTask[] {
-  const out: OwnerTask[] = [];
+const CLIENT_NAMES = [
+  'ООО «Шарк Трейд»', 'ЧП «Нур Сервис»', 'ООО «Алока Логистик»', 'ИП Каримов', 'ООО «Зарафшан Агро»', 'ООО «Тошкент Билд»',
+  'ЧП «Самарканд Текстиль»', 'ООО «Медикал Плюс»', 'ООО «Гранд Стройсервис»', 'ИП Юсупова', 'ООО «Фарм Дистрибьюшн»',
+  'ООО «Ипак Йули Тур»', 'ЧП «Бахор»', 'ООО «Digital Hub»', 'ООО «Навруз Фуд»', 'ИП Ахмедов', 'ООО «Euro Mebel»',
+  'ООО «Кафе Чайхана №1»', 'ЧП «Сармат Авто»', 'ООО «Эко Пак»', 'ООО «Лидер Энерго»', 'ИП Рахимова',
+];
 
-  // 💰 дебиторка (реальная, с трендом)
-  const d = snap.debts;
-  if (d && d.total > 0) {
-    const grew = d.prevTotal != null && d.total > d.prevTotal;
-    const delta = d.prevTotal != null ? d.total - d.prevTotal : 0;
-    out.push({
-      id: 'debt', priority: 'high', icon: '💰',
-      title: `Дебиторка: ${rubT(d.total)}`,
-      detail: `${d.count ?? '—'} контрагентов должны.${grew ? ` Долг вырос на ${rubT(delta)} — деньги зависают.` : ''}`,
-      action: 'Назначить обзвон по крупнейшим должникам',
-      source: '1С',
-    });
+function demoData(today: Date) {
+  const r = rng(today.toDateString());
+  const ri = (a: number, b: number) => Math.floor(a + r() * (b - a + 1));
+  const pick = <T,>(a: T[]) => a[Math.floor(r() * a.length)];
+  const dom = today.getDate();
+  const dim = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+  const monthProgress = Math.min(1, dom / 25); // основная сдача — до ~25 числа
+
+  const doers = STAFF.filter((s) => isDoer(s.role));
+  const accCount = Math.max(1, STAFF.filter((s) => s.role === 'accountant').length);
+  const perAcc = DEMO_FEES.clients / accCount;
+  const staff: StaffStat[] = STAFF.map((s) => {
+    if (!isDoer(s.role)) return { name: s.name, role: s.role, title: s.title, clients: 0, reportsDue: 0, reportsDone: 0, overdue: 0, fees: 0, requests: 0 };
+    const clients = s.role === 'accountant' ? Math.max(4, Math.round(perAcc * (0.7 + r() * 0.6)))
+      : s.role === 'chief' ? ri(4, 7) : Math.round(DEMO_FEES.clients * 0.6); // зарплатчик считает зарплату большинству
+    const reportsDue = s.role === 'payroll' ? clients : Math.round(clients * (1.8 + r() * 0.8));
+    const reportsDone = Math.min(reportsDue, Math.round(reportsDue * Math.min(1, monthProgress * (0.75 + r() * 0.35))));
+    const overdue = r() < 0.35 ? ri(1, 3) : 0;
+    const avgFee = (DEMO_FEES.min + DEMO_FEES.max) / 2;
+    const fees = s.role === 'payroll' ? 0 : Math.round(clients * avgFee * (0.8 + r() * 0.4) / 100000) * 100000;
+    return { name: s.name, role: s.role, title: s.title, clients, reportsDue, reportsDone, overdue, fees, requests: ri(0, 6) };
+  });
+  // одного бухгалтера делаем заметно перегруженным — чтобы было что показать
+  const accs = staff.filter((s) => s.role === 'accountant');
+  if (accs.length) { const o = accs[ri(0, accs.length - 1)]; o.clients = Math.round(perAcc * 1.5); o.overdue = Math.max(o.overdue, 2); }
+
+  const active = accs.reduce((a, s) => a + s.clients, 0) + (staff.find((s) => s.role === 'chief')?.clients ?? 0);
+  const billed = staff.reduce((a, s) => a + s.fees, 0);
+  const paid = Math.round(billed * (0.55 + 0.4 * (dom / dim)) / 100000) * 100000;
+
+  const MONTHS = ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек'];
+  const income: IncomePoint[] = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(today.getFullYear(), today.getMonth() - 5 + i, 1);
+    const growth = 0.86 + i * 0.028;
+    const b = i === 5 ? billed : Math.round(billed * growth * (0.97 + r() * 0.06) / 100000) * 100000;
+    const p = i === 5 ? paid : Math.round(b * (0.88 + r() * 0.1) / 100000) * 100000;
+    return { label: MONTHS[d.getMonth()], billed: b, paid: p };
+  });
+
+  // ближайшие дедлайны из календаря
+  const deadlines: Deadline[] = DEADLINES.map((d) => {
+    let dt = new Date(today.getFullYear(), today.getMonth(), d.day);
+    if (dt < new Date(today.getFullYear(), today.getMonth(), dom)) dt = new Date(today.getFullYear(), today.getMonth() + 1, d.day);
+    const total = Math.round(active * d.share);
+    const daysLeft = Math.round((dt.getTime() - today.getTime()) / 86400000);
+    const ready = Math.max(0.05, Math.min(0.97, 1 - daysLeft / 22 + (r() - 0.5) * 0.15));
+    return { date: dt.toISOString().slice(0, 10), title: d.title, total, done: Math.round(total * ready) };
+  }).sort((a, b) => a.date.localeCompare(b.date));
+
+  const used = new Set<string>();
+  const uniqClient = () => { let c = pick(CLIENT_NAMES); for (let k = 0; k < 6 && used.has(c); k++) c = pick(CLIENT_NAMES); used.add(c); return c; };
+  const accName = () => pick(accs.length ? accs : staff).name;
+  const debtors: Debtor[] = Array.from({ length: ri(5, 8) }, () => ({
+    client: uniqClient(), amount: ri(3, 18) * 1_000_000, days: pick([12, 20, 35, 47, 64, 95]), accountant: accName(),
+  })).sort((a, b) => b.amount - a.amount);
+  const atRisk: RiskClient[] = [
+    { client: uniqClient(), reason: 'не платит 2 месяца и не выходит на связь', fee: 3_500_000, accountant: accName() },
+    { client: uniqClient(), reason: 'жалоба на задержку ответа по запросу', fee: 2_800_000, accountant: accName() },
+    { client: uniqClient(), reason: 'запросил КП у другой фирмы', fee: 5_000_000, accountant: accName() },
+  ].slice(0, ri(1, 3));
+
+  const pickDoer = () => pick(doers);
+  const events: BizEvent[] = [];
+  for (let i = 0; i < 14; i++) {
+    const kind = pick<BizEventType>(['report', 'report', 'report', 'payment', 'payment', 'docs', 'request', 'client_new']);
+    const c = pick(CLIENT_NAMES);
+    const s = pickDoer();
+    if (kind === 'report') events.push({ type: 'report', staff: s.name, text: `${pick(DEADLINES).title} · ${c} — сдан` });
+    else if (kind === 'payment') { const a = ri(15, 60) * 100_000; events.push({ type: 'payment', amount: a, text: `Оплата от ${c}` }); }
+    else if (kind === 'docs') events.push({ type: 'docs', text: `${c} принёс первичку за месяц` });
+    else if (kind === 'request') events.push({ type: 'request', staff: s.name, text: `Ответ на запрос ${c}` });
+    else events.push({ type: 'client_new', amount: ri(20, 50) * 100_000, text: `Новый договор: ${c}` });
   }
-
-  // 📉 менеджер проседает (живые люди, без системного аккаунта)
-  const humans = managers.filter((m) => !/админ|систем/i.test(m.name));
-  if (humans.length >= 2) {
-    const sorted = [...humans].sort((a, b) => b.revenue - a.revenue);
-    const lead = sorted[0], low = sorted[sorted.length - 1];
-    if (low.revenue > 0 && low.revenue < lead.revenue * 0.4) {
-      const x = Math.max(2, Math.round(lead.revenue / Math.max(1, low.revenue)));
-      out.push({
-        id: 'm-low', priority: 'high', icon: '📉',
-        title: `Проседает: ${firstName(low.name)}`,
-        detail: `${low.orders} зак / ${rubT(low.revenue)} за месяц — в ${x}× ниже лидера (${firstName(lead.name)}). Разобрать загрузку и мотивацию.`,
-        action: 'Послушать звонки, поставить план',
-        managerIndex: managers.indexOf(low), source: '1С',
-      });
-    }
-  }
-
-  // ⚡ крупная сделка (самый большой из последних заказов)
-  const ro = snap.recentOrders ?? [];
-  if (ro.length) {
-    const big = [...ro].sort((a, b) => b.sum - a.sum)[0];
-    const avg = snap.kpi?.avgCheck ?? 0;
-    if (big && big.sum > Math.max(40000, avg * 3)) {
-      out.push({
-        id: 'big', priority: 'med', icon: '⚡',
-        title: `Крупная сделка: ${rubT(big.sum)}`,
-        detail: `Заказ №${big.number} от «${big.client}». Проконтролируйте отгрузку и оплату — такие сделки нельзя потерять.`,
-        action: 'Проверить статус заказа лично',
-        source: '1С',
-      });
-    }
-  }
-
-  // 😴 спящие клиенты (реальный счётчик из моста)
-  if (snap.dormant && snap.dormant.count > 0) {
-    out.push({
-      id: 'dormant', priority: 'med', icon: '😴',
-      title: `Спящих клиентов: ${snap.dormant.count}`,
-      detail: `${snap.dormant.count} клиентов раньше заказывали регулярно, но молчат 14+ дней. Реактивация — самый дешёвый рост.`,
-      action: 'Запустить обзвон/рассылку по спящим',
-      source: '1С',
-    });
-  }
-
-  // 📊 бренд проседает (run-rate месяца vs прошлый)
-  const b = snap.brandTrend;
-  if (b) {
-    out.push({
-      id: 'brand', priority: 'med', icon: '📊',
-      title: `Бренд проседает: ${b.brand}`,
-      detail: `${b.brand}: по текущему темпу ${rubT(b.proj)} против ${rubT(b.prev)} в прошлом месяце (−${b.dropPct}%). Понять причину спада.`,
-      action: 'Разобрать ассортимент и активность по бренду',
-      source: '1С',
-    });
-  }
-
-  return out;
-}
-
-export function buildModel(snap: Snapshot): DashModel {
-  // "live" = real.json actually delivered real 1C KPIs. When the snapshot is
-  // missing/empty we DO NOT silently substitute plausible-looking numbers —
-  // KPI chips show "—" and the header flags "нет связи с 1С".
-  const hasKpi = snap.kpi?.ordersMonth != null;
-  const ordersMonth = hasKpi ? (snap.kpi!.ordersMonth as number) : null;
-  const clients = snap.kpi?.clients ?? null;
-  const ordersToday = snap.kpi?.ordersToday ?? null;
-  const realRevenue = snap.kpi?.revenueMonth != null;
-  const monthRev = realRevenue ? (snap.kpi!.revenueMonth as number) : null;
-
-  // 7-day revenue series — real from snapshot when present, else demo (clearly tagged)
-  const realSeries = snap.revenue7?.length === 7;
-  const demoBase = Math.round((monthRev ?? 4_000_000) / 30);
-  const series7 = realSeries
-    ? snap.revenue7!.map((s) => ({ d: s.d, v: Math.round(s.v) }))
-    : Array.from({ length: 7 }, (_, i) => ({
-        d: DOW[(new Date().getDay() + 6 - (6 - i)) % 7],
-        v: Math.max(0, Math.round(demoBase * (0.6 + Math.random() * 0.9))),
-      }));
-  const week = realSeries ? series7.reduce((s, x) => s + x.v, 0) : null;
-  const today = realSeries ? series7[6].v : null;
-
-  // managers: real if snapshot has them, else demo
-  let managers: ManagerStat[];
-  let mReal = false;
-  if (snap.managers?.length) {
-    mReal = true;
-    managers = snap.managers.map((m) => ({ name: m.name, orders: m.orders, revenue: m.revenue }));
-  } else {
-    managers = Array.from({ length: 5 }, (_, i) => {
-      const orders = rnd(40, 130);
-      return { name: `Менеджер ${i + 1}`, orders, revenue: orders * rnd(36000, 52000) };
-    });
-  }
-
-  // Дебиторка — реальная из моста 1С→Битрикс (сумма + число должников + тренд)
-  const dbt = snap.debts;
-
-  // Брифинг собственника: всё на реальных данных, сортировка по приоритету (high→low)
-  const rank: Record<Priority, number> = { high: 0, med: 1, low: 2 };
-  const insights = mReal ? managerInsights(managers) : [];
-  const todayTasks = [...ownerBrief(snap, managers), ...insights]
-    .sort((a, b) => rank[a.priority] - rank[b.priority]);
-
-  const start = new Date(2025, 8, 1); // условная дата запуска "игры"
-  const day = Math.max(1, Math.round((Date.now() - start.getTime()) / 86400000));
-
-  const todayStr = new Date().toLocaleDateString('ru-RU'); // dd.mm.yyyy — matches snapshot asOf
-  const asOf = snap.asOf ?? '';
-  const fresh = !!asOf && asOf === todayStr;
 
   return {
-    company: 'ООО «Бьютистиль» · Дистрибуция косметики',
-    day,
-    asOf,
-    source: snap.source ?? '1С',
-    live: hasKpi,
-    fresh,
-    generatedAt: snap.generatedAt ?? '',
-    bitrix: snap.bitrix ? { lastSync: snap.bitrix.lastSync ?? null, errors: snap.bitrix.errors ?? 0, totalSynced: snap.bitrix.totalSynced ?? 0 } : null,
-    revenue: {
-      today, week, month: monthRev,
-      forecast: snap.kpi?.forecastMonth ?? null,
-      plan: snap.kpi?.planMonth ?? null,
-      daysElapsed: snap.kpi?.daysElapsed ?? null,
-      daysInMonth: snap.kpi?.daysInMonth ?? null,
-      real: realRevenue, series7,
+    kpi: {
+      clientsActive: active, clientsNew: ri(1, 4), clientsLost: ri(0, 2),
+      billedMonth: billed, paidMonth: paid, planMonth: Math.round(billed * 1.08 / 1e6) * 1e6,
+      reportsDue: staff.reduce((a, s) => a + s.reportsDue, 0),
+      reportsDone: staff.reduce((a, s) => a + s.reportsDone, 0),
+      reportsOverdue: staff.reduce((a, s) => a + s.overdue, 0),
+      requestsOpen: staff.reduce((a, s) => a + s.requests, 0), requestsOverdue: ri(0, 5),
     },
-    orders: { today: ordersToday, month: ordersMonth, avgCheck: snap.kpi?.avgCheck ?? null, real: hasKpi },
-    clients: { total: clients, active: snap.kpi?.activeClientsMonth ?? null, real: snap.kpi?.clients != null },
-    dormant: snap.dormant?.count ?? null,
-    debts: { total: dbt?.total ?? null, count: dbt?.count ?? null, prevTotal: dbt?.prevTotal ?? null, real: !!dbt },
-    managers: { list: managers, real: mReal },
-    topClients: snap.topClients ?? [],
-    recentOrders: snap.recentOrders ?? [],
-    reactivation: snap.reactivation
-      ? { lastMonth: snap.reactivation.lastMonth ?? null, thisMonth: snap.reactivation.thisMonth ?? null }
-      : null,
-    tasks: { today: todayTasks, yesterday: [] },
+    income, staff, deadlines, debtors, atRisk, events,
   };
+}
+
+// ── брифинг собственника ──────────────────────────────────────────────────────
+function ownerBrief(m: Omit<DashModel, 'tasks'>, src: (real: boolean) => string): OwnerTask[] {
+  const out: OwnerTask[] = [];
+  const idxOf = (name?: string) => (name ? m.staff.list.findIndex((s) => s.name === name) : -1);
+  const today = new Date();
+
+  // ⏰ ближайший дедлайн с низкой готовностью
+  const near = m.deadlines.list.find((d) => {
+    const days = (new Date(d.date).getTime() - today.getTime()) / 86400000;
+    return days >= -1 && days <= 10 && d.total > 0 && d.done / d.total < 0.75;
+  });
+  if (near) {
+    const days = Math.max(0, Math.ceil((new Date(near.date).getTime() - today.getTime()) / 86400000));
+    out.push({
+      id: 'deadline', priority: days <= 5 ? 'high' : 'med', icon: '⏰',
+      title: `${near.title}: готово ${near.done}/${near.total}`,
+      detail: `До срока ${days} ${plural(days, 'день', 'дня', 'дней')}. Осталось сдать ${near.total - near.done} ${plural(near.total - near.done, 'отчёт', 'отчёта', 'отчётов')} — без контроля будут штрафы клиентам.`,
+      action: 'Проверить на планёрке, кто не успевает, перераспределить',
+      agent: 'Геннадий', source: src(m.deadlines.real),
+    });
+  }
+
+  // 🔥 просрочка у конкретного бухгалтера
+  const worst = [...m.staff.list].filter((s) => s.overdue > 0).sort((a, b) => b.overdue - a.overdue)[0];
+  if (worst) {
+    out.push({
+      id: 'overdue', priority: 'high', icon: '🔥',
+      title: `Просрочка: ${firstName(worst.name)} — ${worst.overdue}`,
+      detail: `${worst.overdue} ${plural(worst.overdue, 'отчёт просрочен', 'отчёта просрочено', 'отчётов просрочено')}. Всего по команде просрочено: ${num(m.reports.overdue)}. Риск штрафа и претензии клиента.`,
+      action: 'Сдать сегодня; главбуху — проверить причину',
+      managerIndex: idxOf(worst.name), agent: 'Геннадий', source: src(m.staff.real),
+    });
+  }
+
+  // 💰 дебиторка
+  if (m.debts.total != null && m.debts.total > 0) {
+    const top = m.debts.list[0];
+    const old = m.debts.list.filter((d) => d.days > 30).length;
+    out.push({
+      id: 'debt', priority: old > 0 ? 'high' : 'med', icon: '💰',
+      title: `Долги клиентов: ${money(m.debts.total)}`,
+      detail: `${num(m.debts.count)} ${plural(m.debts.count ?? 0, 'клиент должен', 'клиента должны', 'клиентов должны')} за обслуживание${old ? `, у ${old} — больше 30 дней` : ''}.${top ? ` Крупнейший — ${top.client}: ${money(top.amount)}, ${top.days} дн.` : ''}`,
+      action: 'Напомнить об оплате; при 60+ дн. — приостановить обслуживание',
+      agent: 'Алёша', source: src(m.debts.real),
+    });
+  }
+
+  // ⚖️ перегруз бухгалтера
+  const accs = m.staff.list.filter((s) => s.role === 'accountant');
+  if (accs.length >= 2) {
+    const avg = accs.reduce((a, s) => a + s.clients, 0) / accs.length;
+    const heavy = [...accs].sort((a, b) => b.clients - a.clients)[0];
+    const light = [...accs].sort((a, b) => a.clients - b.clients)[0];
+    if (heavy.clients > avg * 1.25) {
+      out.push({
+        id: 'load', priority: 'med', icon: '⚖️',
+        title: `Перегруз: ${firstName(heavy.name)} — ${heavy.clients} клиентов`,
+        detail: `В среднем по команде ${Math.round(avg)} клиентов на бухгалтера. У ${firstName(light.name)} — ${light.clients}. Перегруз = ошибки и просрочки.`,
+        action: `Передать 2–3 клиента ${firstName(light.name)}`,
+        managerIndex: idxOf(heavy.name), agent: 'Геннадий', source: src(m.staff.real),
+      });
+    }
+  }
+
+  // 🤝 клиенты под риском ухода
+  if (m.risk.list.length) {
+    const r = m.risk.list[0];
+    out.push({
+      id: 'risk', priority: 'med', icon: '🤝',
+      title: `Риск ухода: ${m.risk.list.length} ${plural(m.risk.list.length, 'клиент', 'клиента', 'клиентов')}`,
+      detail: `${r.client} — ${r.reason}${r.fee ? ` (абонплата ${money(r.fee)}/мес)` : ''}.`,
+      action: 'Позвонить лично руководителю клиента',
+      managerIndex: idxOf(r.accountant), agent: 'Степаныч', source: src(m.risk.real),
+    });
+  }
+
+  // 📨 просроченные запросы клиентов
+  if (m.requests.overdue != null && m.requests.overdue > 0) {
+    out.push({
+      id: 'requests', priority: 'med', icon: '📨',
+      title: `Запросы без ответа: ${m.requests.overdue}`,
+      detail: `Из ${num(m.requests.open)} открытых запросов ${m.requests.overdue} висят дольше суток. Скорость ответа — главная причина ухода клиентов.`,
+      action: 'Ввести правило: ответ клиенту в течение 4 часов',
+      agent: 'Степаныч', source: src(m.requests.real),
+    });
+  }
+
+  // 📉 сбор оплат
+  if (m.money.billed && m.money.paid != null) {
+    const p = pct(m.money.paid, m.money.billed);
+    if (p < 80) out.push({
+      id: 'collect', priority: 'low', icon: '📉',
+      title: `Собрано ${p}% абонплаты`,
+      detail: `Выставлено ${money(m.money.billed)}, поступило ${money(m.money.paid)}. Не дособрано ${money(m.money.billed - m.money.paid)}.`,
+      action: 'Разослать счета/напоминания тем, кто не оплатил',
+      agent: 'Жорик', source: src(m.money.real),
+    });
+  }
+
+  // 🎉 новые клиенты
+  if (m.clients.new) {
+    out.push({
+      id: 'new', priority: 'low', icon: '🎉',
+      title: `Новых клиентов в месяце: ${m.clients.new}`,
+      detail: `Проверьте, что у новых клиентов назначен бухгалтер, получены доступы (ЭЦП, банк-клиент) и сданы остатки.`,
+      action: 'Проконтролировать онбординг новых клиентов',
+      source: src(m.clients.real),
+    });
+  }
+  return out;
+}
+
+// ── сборка модели ─────────────────────────────────────────────────────────────
+export function buildModel(snap: Snapshot): DashModel {
+  const now = new Date();
+  const demo = demoData(now);
+  const live = snap.kpi != null && (snap.kpi.clientsActive != null || snap.kpi.billedMonth != null);
+  const k = snap.kpi ?? {};
+  const has = (v: unknown) => v != null;
+  const pickN = (v: number | null | undefined, d: number | null | undefined) => (v != null ? v : d ?? null);
+
+  // сотрудники: из снапшота (если есть) иначе — из настроек + демо-цифры
+  const staffReal = !!snap.staff?.length;
+  const staffList: StaffStat[] = staffReal
+    ? snap.staff!.map((s, i) => ({
+        name: s.name ?? STAFF[i]?.name ?? `Сотрудник ${i + 1}`,
+        role: (s.role ?? STAFF.find((x) => x.name === s.name)?.role ?? 'accountant') as StaffRole,
+        title: s.title ?? STAFF.find((x) => x.name === s.name)?.title ?? 'Бухгалтер',
+        clients: s.clients ?? 0, reportsDue: s.reportsDue ?? 0, reportsDone: s.reportsDone ?? 0,
+        overdue: s.overdue ?? 0, fees: s.fees ?? 0, requests: s.requests ?? 0,
+      }))
+    : demo.staff;
+
+  const billedReal = has(k.billedMonth);
+  const billed = pickN(k.billedMonth, demo.kpi.billedMonth);
+  const paid = pickN(k.paidMonth, billedReal ? null : demo.kpi.paidMonth);
+  const plan = k.planMonth !== undefined ? k.planMonth : billedReal ? null : demo.kpi.planMonth;
+  // абонплата выставляется на весь месяц → прогноз поступлений = выставлено × типичный % сбора
+  const forecast = billed != null ? Math.round(billed * 0.95) : null;
+  const clientsReal = has(k.clientsActive);
+  const active = pickN(k.clientsActive, demo.kpi.clientsActive);
+
+  const debtsReal = !!snap.debtors;
+  const debtList = debtsReal ? [...snap.debtors!].sort((a, b) => b.amount - a.amount) : demo.debtors;
+  const reportsReal = has(k.reportsDue);
+  const requestsReal = has(k.requestsOpen);
+
+  const base: Omit<DashModel, 'tasks'> = {
+    company: snap.company ?? BUSINESS.company,
+    tagline: BUSINESS.tagline,
+    day: Math.max(1, Math.round((now.getTime() - new Date(BUSINESS.launchDate).getTime()) / 86400000)),
+    asOf: snap.asOf ?? '',
+    source: snap.source ?? BUSINESS.dataSourceLabel,
+    live,
+    fresh: !!snap.asOf && snap.asOf === now.toLocaleDateString('ru-RU'),
+    generatedAt: snap.generatedAt ?? '',
+    money: {
+      billed, paid, plan: plan ?? null, forecast,
+      series: snap.income?.length ? snap.income : demo.income,
+      real: billedReal,
+    },
+    clients: {
+      active, new: pickN(k.clientsNew, clientsReal ? null : demo.kpi.clientsNew),
+      lost: pickN(k.clientsLost, clientsReal ? null : demo.kpi.clientsLost),
+      avgFee: billed != null && active ? Math.round(billed / active) : null,
+      real: clientsReal,
+    },
+    debts: { total: debtList.reduce((a, d) => a + d.amount, 0), count: debtList.length, list: debtList, real: debtsReal },
+    reports: reportsReal
+      ? { due: k.reportsDue ?? null, done: k.reportsDone ?? null, overdue: k.reportsOverdue ?? null, real: true }
+      : staffReal
+        ? { due: staffList.reduce((a, s) => a + s.reportsDue, 0), done: staffList.reduce((a, s) => a + s.reportsDone, 0), overdue: staffList.reduce((a, s) => a + s.overdue, 0), real: true }
+        : { due: demo.kpi.reportsDue, done: demo.kpi.reportsDone, overdue: demo.kpi.reportsOverdue, real: false },
+    deadlines: { list: snap.deadlines?.length ? [...snap.deadlines].sort((a, b) => a.date.localeCompare(b.date)) : demo.deadlines, real: !!snap.deadlines?.length },
+    requests: requestsReal
+      ? { open: k.requestsOpen ?? null, overdue: k.requestsOverdue ?? null, real: true }
+      : { open: demo.kpi.requestsOpen, overdue: demo.kpi.requestsOverdue, real: false },
+    staff: { list: staffList, real: staffReal },
+    risk: { list: snap.atRisk ?? demo.atRisk, real: !!snap.atRisk },
+    events: snap.events?.length ? snap.events : demo.events,
+  };
+
+  const label = BUSINESS.dataSourceLabel;
+  const src = (real: boolean) => (real ? label : 'демо');
+  const rank: Record<Priority, number> = { high: 0, med: 1, low: 2 };
+  const tasks = [...(snap.tasks?.map((t) => ({ ...t, source: t.source ?? label })) ?? []), ...ownerBrief(base, src)]
+    .sort((a, b) => rank[a.priority] - rank[b.priority]);
+  return { ...base, tasks: { today: tasks } };
 }

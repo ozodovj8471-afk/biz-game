@@ -1,56 +1,48 @@
-// Tycoon-style tabbed dashboard overlay (right side). Tabs: Обзор / Выручка /
-// Долги / Менеджеры / Задания. Reads a DashModel; "1С" vs "демо" tags mark data
-// provenance. onShow(i) highlights manager i in the office scene.
+// Панель собственника бухгалтерской компании (справа). Вкладки:
+// Обзор / Деньги / Сроки / Команда / Задания / Агенты. Читает DashModel;
+// бейджи «1С» / «демо» показывают происхождение цифр. onShow(i) подсвечивает стол сотрудника i.
 import { gsap } from 'gsap';
 import type { DashModel } from '../data/Dashboard';
-import { firstName } from '../data/Dashboard';
+import { firstName, isDoer } from '../data/Dashboard';
 import type { OwnerTask } from '../data/Briefing';
+import { BUSINESS } from '../config/business';
+import { money, kmoney, num, plural, pct } from '../data/format';
 
 const PRIO: Record<string, string> = { high: '#ff6b6b', med: '#ffb454', low: '#7fd18a' };
 const PRIOL: Record<string, string> = { high: 'Срочно', med: 'Важно', low: 'Можно' };
-const rub = (n: number | null) => (n == null ? '—' : n >= 1e6 ? (n / 1e6).toFixed(2) + ' млн ₽' : Math.round(n).toLocaleString('ru-RU') + ' ₽');
-const ksum = (n: number | null) => (n == null ? '—' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'м' : Math.round(n / 1000) + 'к');
-// русское склонение: plural(1,'клиент','клиента','клиентов')
-const plural = (n: number, one: string, few: string, many: string) => {
-  const m10 = n % 10, m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
-};
-const num = (n: number | null) => (n == null ? '—' : n.toLocaleString('ru-RU'));
-// какой агент-собачка берёт задачу в работу (по id задачи)
-const agentForTask = (id: string): string | null => {
-  if (id === 'i-avg' || id === 'i-sys' || id === 'm-low') return 'Аналитик менеджеров';
-  if (id === 'dormant') return 'Возврат клиентов';
-  if (id === 'big') return 'Ключевые клиенты';
-  if (id === 'brand') return 'Аналитик продаж';
-  return null;
-};
+const SRC = BUSINESS.dataSourceLabel;
 const tag = (real: boolean) =>
-  `<span class="src ${real ? 'r' : 'd'}">${real ? '1С' : 'демо'}</span>`;
+  `<span class="src ${real ? 'r' : 'd'}">${real ? SRC : 'демо'}</span>`;
+const fmtDate = (iso: string) => {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? iso : d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+};
+const daysTo = (iso: string) => Math.ceil((new Date(iso).getTime() - Date.now()) / 86400000);
 // «ранг дня» по доле закрытых заданий
 const DAY_RANK = (done: number, total: number) => {
   if (total === 0) return '—';
   const p = done / total;
-  if (done === 0) return '😴 Прокрастинатор';
+  if (done === 0) return '😴 Ещё не начинали';
   if (p >= 1) return '👑 День под контролем';
   if (p >= 0.6) return '💪 Собранный';
   if (p >= 0.3) return '🙂 В тонусе';
   return '🐣 Только начал';
 };
-// игровой «класс» менеджера по поведению данных
-function rpgClass(orders: number, revenue: number, teamMaxOrders: number, teamTopAvg: number): string {
-  const avg = revenue / Math.max(1, orders);
-  if (orders >= teamMaxOrders * 0.75 && avg < teamTopAvg * 0.7) return '🔥 Берсерк мелких сделок';
-  if (avg >= teamTopAvg * 0.95) return '🎯 Снайпер крупных сделок';
-  if (orders >= teamMaxOrders * 0.75) return '⚡ Пулемётчик заказов';
-  return '🛡️ Стабильный боец';
+// игровой «класс» бухгалтера по поведению данных
+function rpgClass(s: { clients: number; reportsDue: number; reportsDone: number; overdue: number }, avgClients: number): string {
+  const ready = s.reportsDue ? s.reportsDone / s.reportsDue : 1;
+  if (s.overdue >= 2) return '🔥 Тушит пожары';
+  if (s.clients > avgClients * 1.25) return '🐘 Тянет за двоих';
+  if (ready >= 0.9 && s.overdue === 0) return '🎯 Всё сдаёт вовремя';
+  if (ready >= 0.7) return '🛡️ Стабильный боец';
+  return '⏳ Догоняет';
 }
 
 const TABS: { id: string; icon: string; label: string }[] = [
   { id: 'Обзор', icon: '📊', label: 'Обзор' },
-  { id: 'Выручка', icon: '💵', label: 'Выручка' },
-  { id: 'Менеджеры', icon: '👔', label: 'Люди' },
+  { id: 'Деньги', icon: '💵', label: 'Деньги' },
+  { id: 'Сроки', icon: '📅', label: 'Сроки' },
+  { id: 'Команда', icon: '👥', label: 'Команда' },
   { id: 'Задания', icon: '✅', label: 'Задания' },
   { id: 'Агенты', icon: '🐕', label: 'Агенты' },
 ];
@@ -65,7 +57,6 @@ export class GameUI {
   private prevModel?: DashModel; // для count-up / дельт KPI
   private justUpdated = false;   // модель реально изменилась (поллинг) → можно анимировать
   private tab = 'Обзор';
-  private revRange: 'today' | 'week' | 'month' = 'week';
 
   // «спокойный режим»: уважаем prefers-reduced-motion + ручной тумблер (localStorage)
   private get calm(): boolean {
@@ -168,6 +159,9 @@ export class GameUI {
         /* Люди: score-bar, лидер, призрак */
         #game-ui .r .sb{height:5px;border-radius:4px;background:#1c140a;overflow:hidden;margin-top:4px}
         #game-ui .r .sb i{display:block;height:100%;background:linear-gradient(90deg,#e0b56a,#a8743a);border-radius:4px}
+        #game-ui .sb2{height:6px;border-radius:4px;background:#1c140a;overflow:hidden;margin-top:5px}
+        #game-ui .sb2 i{display:block;height:100%;background:linear-gradient(90deg,#7fd18a,#3f8a52);border-radius:4px}
+        #game-ui .tabs button{min-width:0}
         #game-ui .r.lead{background:linear-gradient(90deg,#caa15a26,#2a2014);animation:halo 2.6s ease-in-out infinite}
         @keyframes halo{0%,100%{box-shadow:0 0 0 #caa15a00}50%{box-shadow:0 0 12px #caa15a55}}
         #game-ui .r.ghost{opacity:.62;filter:grayscale(.7)}
@@ -260,8 +254,8 @@ export class GameUI {
     const sale = document.createElement('button');
     sale.id = 'gu-sale';
     sale.type = 'button';
-    sale.textContent = '💰 Продажа';
-    sale.title = 'Запустить анимацию продажи';
+    sale.textContent = '▶ Событие';
+    sale.title = 'Проиграть следующее событие в офисе (сдача отчёта, оплата, новый клиент)';
     sale.style.cssText = 'position:absolute;left:12px;bottom:12px;z-index:80;cursor:pointer;border:1px solid #b9863f;'
       + "background:linear-gradient(180deg,#e7ad53,#c9852f);color:#241405;font:700 13px 'Segoe UI',system-ui,sans-serif;"
       + 'border-radius:10px;padding:9px 15px;box-shadow:0 4px 14px #0008;letter-spacing:.3px;transition:filter .12s,transform .06s';
@@ -275,7 +269,7 @@ export class GameUI {
     db.id = 'gu-db';
     db.type = 'button';
     db.textContent = '🗄 База клиентов';
-    db.title = 'Показать терминал данных клиентов (Степаныч)';
+    db.title = 'Показать базу клиентов (Степаныч)';
     db.style.cssText = 'position:absolute;left:12px;z-index:80;cursor:pointer;border:1px solid #3a6a8a;'
       + "background:linear-gradient(180deg,#3f7fa0,#2b5d78);color:#eaf6ff;font:700 13px 'Segoe UI',system-ui,sans-serif;"
       + 'border-radius:10px;padding:9px 15px;box-shadow:0 4px 14px #0008;letter-spacing:.3px;transition:filter .12s,transform .06s';
@@ -331,7 +325,7 @@ export class GameUI {
     live.classList.remove('stale', 'off');
     if (!m.live) {
       live.classList.add('off');
-      src.textContent = 'нет связи с 1С · демо-режим';
+      src.textContent = `нет данных из ${SRC} · демо-режим`;
     } else if (!m.fresh) {
       live.classList.add('stale');
       src.textContent = `${m.source}${m.asOf ? ' · данные за ' + m.asOf : ''}`;
@@ -341,8 +335,8 @@ export class GameUI {
     // модель реально изменилась? (другой снапшот) → разрешаем count-up на Обзоре
     this.justUpdated = !!this.prevModel && (
       this.prevModel.asOf !== m.asOf ||
-      this.prevModel.revenue.month !== m.revenue.month ||
-      this.prevModel.orders.month !== m.orders.month
+      this.prevModel.money.paid !== m.money.paid ||
+      this.prevModel.clients.active !== m.clients.active
     );
     this.render();
     this.prevModel = m;
@@ -359,15 +353,16 @@ export class GameUI {
     // innerHTML пересобирается — убиваем твины на старых узлах, чтобы не падали
     gsap.killTweensOf(this.content.querySelectorAll('*'));
     if (this.tab === 'Обзор') this.content.innerHTML = this.pOverview(m);
-    else if (this.tab === 'Выручка') this.content.innerHTML = this.pRevenue(m);
-    else if (this.tab === 'Менеджеры') this.content.innerHTML = this.pManagers(m);
+    else if (this.tab === 'Деньги') this.content.innerHTML = this.pMoney(m);
+    else if (this.tab === 'Сроки') this.content.innerHTML = this.pDeadlines(m);
+    else if (this.tab === 'Команда') this.content.innerHTML = this.pTeam(m);
     else if (this.tab === 'Задания') this.content.innerHTML = this.pTasks(m);
     else if (this.tab === 'Агенты') this.content.innerHTML = this.pAgents(m);
     this.bind();
     this.revealContent(); // единое «появление» блоков для ЛЮБОЙ вкладки
     if (this.tab === 'Обзор') this.animateOverview(m);
-    if (this.tab === 'Менеджеры') this.animateScoreBars();
-    if (this.tab === 'Выручка') this.animateBars();
+    if (this.tab === 'Команда' || this.tab === 'Сроки') this.animateScoreBars();
+    if (this.tab === 'Деньги') this.animateBars();
   }
 
   // плавное появление блоков контента при открытии вкладки — через CSS-анимацию
@@ -388,12 +383,11 @@ export class GameUI {
     const p = this.prevModel;
     const chips = this.content.querySelectorAll('.chips .chip');
     const specs: { i: number; old: number | null; cur: number | null; fmt: (n: number) => string }[] = [
-      { i: 0, old: p.revenue.month, cur: m.revenue.month, fmt: (n) => ksum(n) + ' ₽' },
-      { i: 1, old: p.orders.month, cur: m.orders.month, fmt: (n) => num(n) },
-      { i: 2, old: p.clients.total, cur: m.clients.total, fmt: (n) => num(n) },
-      { i: 3, old: p.orders.avgCheck, cur: m.orders.avgCheck, fmt: (n) => ksum(n) + ' ₽' },
-      { i: 4, old: p.revenue.forecast, cur: m.revenue.forecast, fmt: (n) => ksum(n) + ' ₽' },
-      { i: 5, old: p.orders.today, cur: m.orders.today, fmt: (n) => num(n) },
+      { i: 0, old: p.clients.active, cur: m.clients.active, fmt: (n) => num(Math.round(n)) },
+      { i: 1, old: p.money.billed, cur: m.money.billed, fmt: (n) => kmoney(n) },
+      { i: 2, old: p.money.paid, cur: m.money.paid, fmt: (n) => kmoney(n) },
+      { i: 3, old: p.clients.avgFee, cur: m.clients.avgFee, fmt: (n) => kmoney(n) },
+      { i: 5, old: p.reports.overdue, cur: m.reports.overdue, fmt: (n) => num(Math.round(n)) },
     ];
     for (const s of specs) {
       const chip = chips[s.i] as HTMLElement;
@@ -416,7 +410,7 @@ export class GameUI {
 
   private animateScoreBars() {
     if (this.calm) return;
-    const bars = this.content.querySelectorAll('.r .sb i');
+    const bars = this.content.querySelectorAll('.r .sb i, .sb2 i');
     bars.forEach((b, i) => {
       const w = (b as HTMLElement).style.width;
       gsap.fromTo(b, { width: '0%' }, { width: w, duration: 0.7, delay: i * 0.05, ease: 'power2.out' });
@@ -464,139 +458,149 @@ export class GameUI {
   }
 
   private pOverview(m: DashModel) {
-    const money = (n: number | null) => (n == null ? '—' : ksum(n) + ' ₽');
+    const r = m.reports;
+    const readyPct = r.due ? pct(r.done ?? 0, r.due) : null;
+    const next = m.deadlines.list.find((d) => daysTo(d.date) >= 0);
     return `<div class="chips">
-      ${this.chip('💰', 'Выручка / мес', m.revenue.real, money(m.revenue.month))}
-      ${this.chip('📦', 'Заказы / мес', m.orders.real, num(m.orders.month))}
-      ${this.chip('👥', 'Контрагенты', m.clients.real, num(m.clients.total))}
-      ${this.chip('🎯', 'Средний чек', m.orders.real, money(m.orders.avgCheck))}
-      ${this.chip('🔮', 'Прогноз / мес', m.revenue.real, money(m.revenue.forecast))}
-      ${this.chip('⚡', 'Заказы сегодня', m.orders.real, num(m.orders.today))}
+      ${this.chip('🤝', 'Клиентов', m.clients.real, num(m.clients.active))}
+      ${this.chip('💰', 'Абонплата / мес', m.money.real, kmoney(m.money.billed))}
+      ${this.chip('💵', 'Поступило', m.money.real, kmoney(m.money.paid))}
+      ${this.chip('🎯', 'Средний чек', m.money.real, kmoney(m.clients.avgFee))}
+      ${this.chip('📄', 'Отчёты сданы', r.real, readyPct == null ? '—' : readyPct + '%')}
+      ${this.chip('🔥', 'Просрочено', r.real, num(r.overdue), '', r.overdue ? 'color:#ff9a7a' : 'color:#8fe6a8')}
     </div>
-    ${m.debts.real ? this.chip('💰', `Долги клиентов${m.debts.count != null ? ` · ${m.debts.count}` : ''}`, true, rub(m.debts.total), 'debt', 'color:#ff9a7a') : ''}
-    <div class="sub" style="margin-top:10px">Открой вкладки сверху — выручка по периодам, разбор по людям, задания на день и агенты.</div>`;
+    ${m.debts.total ? this.chip('💸', `Долги клиентов · ${num(m.debts.count)}`, m.debts.real, money(m.debts.total), 'debt', 'color:#ff9a7a') : ''}
+    ${next ? `<div class="chip" style="margin-top:8px"><div class="l">⏰ Ближайший срок ${tag(m.deadlines.real)}</div>
+      <div class="v" style="font-size:14px">${next.title} · ${fmtDate(next.date)}</div>
+      <div class="sb2"><i style="width:${pct(next.done, next.total)}%"></i></div>
+      <div class="sub">готово ${next.done} из ${next.total} · осталось ${daysTo(next.date)} ${plural(daysTo(next.date), 'день', 'дня', 'дней')}</div></div>` : ''}
+    <div class="sub" style="margin-top:10px">${m.clients.new ? `🎉 +${m.clients.new} ${plural(m.clients.new, 'новый клиент', 'новых клиента', 'новых клиентов')}` : ''}${m.clients.lost ? ` · ушло ${m.clients.lost}` : ''}${m.clients.new || m.clients.lost ? ' за месяц. ' : ''}Вкладки сверху: деньги, сроки отчётности, загрузка команды и задания на день.</div>`;
   }
 
-  private pRevenue(m: DashModel) {
-    const r = m.revenue;
-    const val = this.revRange === 'today' ? r.today : this.revRange === 'week' ? r.week : r.month;
-    const lbl = this.revRange === 'today' ? 'сегодня' : this.revRange === 'week' ? 'за 7 дней' : 'за месяц';
-    const max = Math.max(1, ...r.series7.map((s) => s.v));
-    const bestIdx = r.series7.reduce((bi, s, i, a) => (s.v > a[bi].v ? i : bi), 0);
-    const bars = r.series7.map((s, i) =>
-      `<div class="b ${i === 6 ? 'on' : ''}" title="${rub(s.v)}">${i === bestIdx && s.v > 0 ? '<span style="font-size:10px;line-height:1">👑</span>' : ''}<i style="height:${Math.round((s.v / max) * 80)}px"></i><span>${s.d}</span></div>`).join('');
-    return `<div class="pills">
-      <button data-rr="today" class="${this.revRange === 'today' ? 'on' : ''}">Сегодня</button>
-      <button data-rr="week" class="${this.revRange === 'week' ? 'on' : ''}">7 дней</button>
-      <button data-rr="month" class="${this.revRange === 'month' ? 'on' : ''}">Месяц</button>
-    </div>
-    <div class="big">${rub(val)}</div><div class="sub">выручка ${lbl} ${tag(r.real)}</div>
-    <div class="bars">${bars}</div>
-    <div class="sub">Динамика по дням недели (последний столбец — сегодня).</div>
-    ${this.revRange === 'month' && r.forecast != null ? this.forecastBlock(r) : ''}`;
-  }
-
-  private forecastBlock(r: DashModel['revenue']) {
-    const fc = r.forecast!;
-    // План задан → XP-бар «босс ПЛАН»: факт (solid) + прогноз run-rate (фантомная засечка)
-    if (r.plan != null && r.plan > 0 && r.month != null) {
-      const factPct = Math.min(100, Math.round((r.month / r.plan) * 100));
-      const fcPct = Math.min(100, Math.round((fc / r.plan) * 100));
-      const win = fc >= r.plan;
-      const left = Math.max(0, r.plan - fc);
-      const daysLeft = r.daysInMonth != null && r.daysElapsed != null ? r.daysInMonth - r.daysElapsed : null;
-      const twinkles = win ? [20, 50, 80].map((p) => `<span class="twk" style="left:${p}%;top:0">✨</span>`).join('') : '';
-      return `<div class="chip" style="margin-top:10px">
-        <div class="l">🎯 План месяца ${win ? '· 🎉 будет взят!' : ''}</div>
-        <div class="xp ${win ? 'win' : ''}"><i class="fc" style="width:${fcPct}%"></i><i class="fact" style="width:${factPct}%"></i>${twinkles}</div>
-        <div class="sub">факт ${rub(r.month)} (${factPct}%) · прогноз ${rub(fc)} (${fcPct}%) · план ${rub(r.plan)}</div>
-        ${!win ? `<div class="sub" style="color:#ffce8a;margin-top:3px">⚔️ осталось добрать <b>${rub(left)}</b>${daysLeft != null ? ` за ${daysLeft} дн.` : ''}</div>` : ''}</div>`;
-    }
-    // Плана нет → просто прогноз run-rate (план можно задать через MONTHLY_PLAN на сервере)
-    return `<div class="chip" style="margin-top:10px">
-      <div class="l">📈 Прогноз к концу месяца</div>
-      <div class="v" style="color:#e0b56a">${rub(fc)}</div>
-      <div class="sub">по текущему темпу продаж (run-rate). Задай план — увидишь полосу «сколько добрать».</div></div>`;
-  }
-
-
-  private pManagers(m: DashModel) {
-    const list = m.managers.list;
-    const sorted = list.map((x, i) => ({ ...x, i })).sort((a, b) => b.revenue - a.revenue);
-    const top = sorted[0]?.revenue || 1;
-    const humans = list.filter((x) => !/админ|систем/i.test(x.name));
-    const teamMaxOrders = Math.max(1, ...humans.map((x) => x.orders));
-    const teamTopAvg = Math.max(1, ...humans.map((x) => x.revenue / Math.max(1, x.orders)));
-    const medal = ['🏆', '🥈', '🥉'];
-    const rows = sorted.map((x, rk) => {
-      const ghost = /админ|систем/i.test(x.name);
-      const cls = ghost ? 'ghost' : rk === 0 ? 'lead' : '';
-      const sub = ghost
-        ? '👻 заказы без хозяина'
-        : `${rpgClass(x.orders, x.revenue, teamMaxOrders, teamTopAvg)} · ср.чек ${ksum(x.revenue / Math.max(1, x.orders))}₽`;
-      return `<div class="r ${cls}" data-mgr="${x.i}" style="flex-wrap:wrap">
-        <div class="rk">${ghost ? '👻' : medal[rk] || rk + 1}</div>
-        <div class="nm" style="flex:1">${firstName(x.name)}<small>${sub}</small>
-          <div class="sb"><i style="width:${Math.round((x.revenue / top) * 100)}%"></i></div></div>
-        <div class="amt">${ksum(x.revenue)}₽<br><small style="color:#a99478;font-weight:400">${x.orders} зак.</small></div>
-        <button class="btn s" data-show="${x.i}">Показать</button></div>`;
+  private pMoney(m: DashModel) {
+    const mo = m.money;
+    const s = mo.series;
+    const max = Math.max(1, ...s.map((x) => x.billed));
+    const bars = s.map((x, i) =>
+      `<div class="b ${i === s.length - 1 ? 'on' : ''}" title="выставлено ${money(x.billed)} · оплачено ${money(x.paid)}">
+        <span style="font-size:8.5px;color:#c9b8a4">${kmoney(x.paid)}</span>
+        <i style="height:${Math.round((x.paid / max) * 74)}px;box-shadow:0 -${Math.max(0, Math.round(((x.billed - x.paid) / max) * 74))}px 0 #e0b56a33"></i><span>${x.label}</span></div>`).join('');
+    const collected = mo.billed ? pct(mo.paid ?? 0, mo.billed) : null;
+    const debts = m.debts.list.slice(0, 6).map((d, i) => {
+      const hot = d.days > 30;
+      return `<div class="r"><div class="rk">${i + 1}</div><div class="nm">${d.client}<small>${d.days} дн.${d.accountant ? ' · ведёт ' + firstName(d.accountant) : ''}${hot ? '<span class="risk">ДОЛГО</span>' : ''}</small>
+        <div class="pat"><i style="width:${Math.min(100, Math.round((d.days / 90) * 100))}%;background:${hot ? '#ff6b6b' : '#e0b56a'}"></i></div></div>
+        <div class="amt" style="color:${hot ? '#ff9a7a' : '#f4efe6'}">${kmoney(d.amount)}</div></div>`;
     }).join('');
-    return `<div class="sub" style="margin-bottom:8px">Рейтинг по выручке за месяц ${tag(m.managers.real)}</div>
-      <div class="rows">${rows}</div>`;
+    return `<div class="big">${money(mo.paid)}</div>
+      <div class="sub">поступило за месяц из ${money(mo.billed)} выставленных${collected != null ? ` · собрано <b>${collected}%</b>` : ''} ${tag(mo.real)}</div>
+      <div class="bars">${bars}</div>
+      <div class="sub">Поступления по месяцам (светлая тень — выставлено, но не оплачено).</div>
+      ${this.planBlock(m)}
+      <div class="sub" style="margin:14px 0 6px">💸 Должники по абонплате ${tag(m.debts.real)}</div>
+      <div class="rows">${debts || '<div class="sub">Долгов нет 👍</div>'}</div>`;
+  }
+
+  private planBlock(m: DashModel) {
+    const { plan, billed, paid } = m.money;
+    if (plan == null || plan <= 0 || billed == null) return '';
+    const factPct = Math.min(100, pct(paid ?? 0, plan));
+    const billPct = Math.min(100, pct(billed, plan));
+    const win = billed >= plan;
+    return `<div class="chip" style="margin-top:10px">
+      <div class="l">🎯 План абонплаты на месяц ${win ? '· 🎉 взят!' : ''}</div>
+      <div class="xp ${win ? 'win' : ''}"><i class="fc" style="width:${billPct}%"></i><i class="fact" style="width:${factPct}%"></i></div>
+      <div class="sub">оплачено ${money(paid)} · выставлено ${money(billed)} (${billPct}%) · план ${money(plan)}</div>
+      ${!win ? `<div class="sub" style="color:#ffce8a;margin-top:3px">⚔️ до плана не хватает <b>${money(plan - billed)}</b> абонплаты — это ~${Math.max(1, Math.round((plan - billed) / Math.max(1, m.clients.avgFee ?? 1)))} новых клиента</div>` : ''}</div>`;
+  }
+
+  private pDeadlines(m: DashModel) {
+    const rows = m.deadlines.list.map((d) => {
+      const left = daysTo(d.date);
+      const p = pct(d.done, d.total);
+      const color = p >= 90 ? '#7fd18a' : left <= 5 && p < 70 ? '#ff6b6b' : '#e0b56a';
+      return `<div class="r" style="flex-wrap:wrap"><div class="rk" style="width:38px;font-size:11px;line-height:1.1">${fmtDate(d.date)}</div>
+        <div class="nm">${d.title}<small>${left < 0 ? 'срок прошёл' : left === 0 ? 'сегодня!' : `через ${left} ${plural(left, 'день', 'дня', 'дней')}`} · осталось ${d.total - d.done}</small>
+        <div class="sb2"><i style="width:${p}%;background:${color}"></i></div></div>
+        <div class="amt" style="color:${color}">${d.done}/${d.total}</div></div>`;
+    }).join('');
+    const r = m.reports;
+    return `<div class="chips">
+        ${this.chip('📄', 'Отчётов в месяце', r.real, num(r.due))}
+        ${this.chip('✅', 'Сдано', r.real, r.due ? `${num(r.done)} · ${pct(r.done ?? 0, r.due)}%` : '—')}
+        ${this.chip('🔥', 'Просрочено', r.real, num(r.overdue), '', r.overdue ? 'color:#ff9a7a' : 'color:#8fe6a8')}
+        ${this.chip('📨', 'Запросы клиентов', m.requests.real, `${num(m.requests.open)}${m.requests.overdue ? ` · ${m.requests.overdue}⚠` : ''}`)}
+      </div>
+      <div class="sub" style="margin-bottom:8px">📅 Календарь сдачи ${tag(m.deadlines.real)}</div>
+      <div class="rows">${rows || '<div class="sub">Сроков нет</div>'}</div>`;
+  }
+
+  private pTeam(m: DashModel) {
+    const list = m.staff.list.map((s, i) => ({ ...s, i }));
+    const doers = list.filter((s) => isDoer(s.role));
+    const accs = doers.filter((s) => s.role === 'accountant');
+    const avg = accs.length ? accs.reduce((a, s) => a + s.clients, 0) / accs.length : 0;
+    const maxClients = Math.max(1, ...doers.map((s) => s.clients));
+    // рейтинг: % сдачи минус штраф 10 п.п. за каждый просроченный отчёт
+    const score = (x: { reportsDone: number; reportsDue: number; overdue: number }) => (x.reportsDue ? (x.reportsDone / x.reportsDue) * 100 : 0) - x.overdue * 10;
+    const sorted = [...doers].sort((a, b) => score(b) - score(a));
+    const medal = ['🏆', '🥈', '🥉'];
+    const rows = sorted.map((s, rk) => {
+      const ready = pct(s.reportsDone, s.reportsDue);
+      const cls = rk === 0 ? 'lead' : '';
+      return `<div class="r ${cls}" data-mgr="${s.i}" style="flex-wrap:wrap">
+        <div class="rk">${medal[rk] || rk + 1}</div>
+        <div class="nm" style="flex:1">${firstName(s.name)} <span style="color:#a99478;font-weight:400;font-size:10px">${s.title}</span>
+          <small>${s.role === 'accountant' ? rpgClass(s, avg) + ' · ' : ''}${s.clients} ${plural(s.clients, 'клиент', 'клиента', 'клиентов')} · сдано ${s.reportsDone}/${s.reportsDue}${s.overdue ? ` · <span style="color:#ff9a7a">просрочено ${s.overdue}</span>` : ''}</small>
+          <div class="sb" title="загрузка: ${s.clients} клиентов"><i style="width:${Math.round((s.clients / maxClients) * 100)}%;${s.clients > avg * 1.25 && s.role === 'accountant' ? 'background:linear-gradient(90deg,#ff8a5a,#c0503a)' : ''}"></i></div></div>
+        <div class="amt">${ready}%<br><small style="color:#a99478;font-weight:400">${s.fees ? kmoney(s.fees) : ''}</small></div>
+        <button class="btn s" data-show="${s.i}">Показать</button></div>`;
+    }).join('');
+    const others = list.filter((s) => !isDoer(s.role)).map((s) =>
+      `<div class="r" data-mgr="${s.i}"><div class="rk">•</div><div class="nm">${firstName(s.name)}<small>${s.title}</small></div><button class="btn s" data-show="${s.i}">Показать</button></div>`).join('');
+    return `<div class="sub" style="margin-bottom:8px">Рейтинг: % сданных отчётов (−10 за каждую просрочку), полоска — загрузка (клиентов на человека) ${tag(m.staff.real)}</div>
+      <div class="rows">${rows}</div>
+      ${others ? `<div class="sub" style="margin:12px 0 6px">Остальная команда</div><div class="rows">${others}</div>` : ''}`;
   }
 
   private pAgents(m: DashModel) {
-    const sleeping = (m.clients.total != null && m.clients.active != null) ? Math.max(0, m.clients.total - m.clients.active) : null;
-    const humans = m.managers.list.filter((x) => !/админ|систем/i.test(x.name));
-    const byRev = [...humans].sort((a, b) => b.revenue - a.revenue);
-    const lead = byRev[0], lag = byRev[byRev.length - 1];
-    const tc = m.topClients;
-    const rl = m.reactivation?.lastMonth ?? null;   // прошлый полный месяц (напр. май)
-    const rt = m.reactivation?.thisMonth ?? null;   // текущий месяц (по сегодня)
-    const stepResult = rl
-      ? `🏆 ${rl.label}: вернул ${rl.clients} ${plural(rl.clients, 'клиент', 'клиента', 'клиентов')} → +${rub(rl.revenue)} (${rl.orders} зак.)`
-      : null;
-    const stepSub = rt && rt.revenue > 0 ? `${rt.label}: уже +${rub(rt.revenue)} · ${rt.clients} верн.` : null;
-    const agents: { dot: string; emoji: string; dog: string; role: string; real: boolean; status: string; result?: string | null; sub?: string | null }[] = [
-      { dot: '#e05a5a', emoji: '👔', dog: 'Геннадий', role: 'Аналитик менеджеров', real: m.managers.real && humans.length > 0,
-        status: humans.length > 0 ? `${humans.length} менеджеров · лидер ${firstName(lead.name)} (${ksum(lead.revenue)}₽), разобрать ${firstName(lag.name)}` : 'ждёт данных по менеджерам' },
-      { dot: '#5a8ae0', emoji: '🏆', dog: 'Алёша', role: 'Ключевые клиенты', real: tc.length > 0,
-        status: tc.length > 0 ? `топ: ${tc.slice(0, 3).map((c) => c.name).join(', ')} · #1 ${rub(tc[0].revenue)}` : 'считает топ клиентов месяца' },
-      { dot: '#a06ae0', emoji: '📈', dog: 'Жорик', role: 'Аналитик продаж', real: m.revenue.real,
-        status: m.revenue.forecast != null ? `прогноз выручки ${rub(m.revenue.forecast)} · следит за темпом` : 'ждёт данных выручки' },
-      { dot: '#5ec46a', emoji: '📞', dog: 'Степаныч', role: 'Возврат клиентов', real: (rl != null) || m.clients.active != null,
-        status: sleeping != null ? `${sleeping.toLocaleString('ru-RU')} клиентов давно не заказывали · готовит обзвон` : 'ищет «спящих» клиентов',
-        result: stepResult, sub: stepSub },
+    const accs = m.staff.list.filter((s) => s.role === 'accountant');
+    const heavy = [...accs].sort((a, b) => b.clients - a.clients)[0];
+    const next = m.deadlines.list.find((d) => daysTo(d.date) >= 0);
+    const old = m.debts.list.filter((d) => d.days > 30);
+    const collected = m.money.billed ? pct(m.money.paid ?? 0, m.money.billed) : null;
+    const agents = [
+      { dot: '#e05a5a', emoji: '📅', dog: 'Геннадий', role: 'Контроль сроков', real: m.deadlines.real || m.staff.real,
+        status: `${next ? `${next.title}: ${next.done}/${next.total}, ${daysTo(next.date)} дн. · ` : ''}просрочено ${num(m.reports.overdue)}${heavy ? ` · перегружен ${firstName(heavy.name)} (${heavy.clients} кл.)` : ''}` },
+      { dot: '#5a8ae0', emoji: '💰', dog: 'Алёша', role: 'Дебиторка', real: m.debts.real,
+        status: m.debts.total ? `${num(m.debts.count)} должников на ${money(m.debts.total)} · ${old.length} больше 30 дн. · готовит напоминания` : 'долгов нет — отдыхает' },
+      { dot: '#a06ae0', emoji: '📈', dog: 'Жорик', role: 'Финансы и план', real: m.money.real,
+        status: `абонплата ${money(m.money.billed)}${collected != null ? ` · собрано ${collected}%` : ''}${m.money.plan ? ` · план ${money(m.money.plan)}` : ''}` },
+      { dot: '#5ec46a', emoji: '🤝', dog: 'Степаныч', role: 'Удержание клиентов', real: m.risk.real,
+        status: `${m.risk.list.length} ${plural(m.risk.list.length, 'клиент', 'клиента', 'клиентов')} под риском ухода · ${num(m.requests.overdue)} запросов без ответа` },
     ];
-    const rows = agents.map((a) => {
-      const badge = a.real ? tag(true) : '<span class="src d">нет данных</span>';
-      const res = a.result
-        ? `<div style="margin-top:5px;padding:5px 8px;border-radius:7px;background:#1f3a28;border:1px solid #3a6a48;color:#8fe6a8;font-weight:700;font-size:11px">${a.result}${a.sub ? `<br><span style="color:#bfe9cc;font-weight:600;opacity:.85">${a.sub}</span>` : ''}</div>`
-        : '';
-      return `<div class="r"><div class="rk" style="color:${a.dot}">🐕</div>
-        <div class="nm">${a.emoji} ${a.dog} <span style="color:#c9a06a">· ${a.role}</span> ${badge}<small>${a.status}</small>${res}</div></div>`;
-    }).join('');
-    const clientList = tc.length ? `<div class="rows" style="margin-top:10px">` + tc.map((c, i) =>
-      `<div class="r"><div class="rk">${i === 0 ? '🏆' : i + 1}</div><div class="nm" style="flex:1">${c.name}<small>${c.orders} зак.</small></div><div class="amt">${ksum(c.revenue)}₽</div></div>`).join('') + `</div>` : '';
-    return `<div class="sub" style="margin-bottom:8px">ИИ-агенты на ваших реальных данных 1С 🐕</div>
+    const rows = agents.map((a) => `<div class="r"><div class="rk" style="color:${a.dot}">🐕</div>
+        <div class="nm">${a.emoji} ${a.dog} <span style="color:#c9a06a">· ${a.role}</span> ${tag(a.real)}<small>${a.status}</small></div></div>`).join('');
+    const risk = m.risk.list.map((c) => `<div class="r"><div class="rk">⚠</div><div class="nm">${c.client}<small>${c.reason}${c.accountant ? ' · ведёт ' + firstName(c.accountant) : ''}</small></div><div class="amt">${kmoney(c.fee)}</div></div>`).join('');
+    return `<div class="sub" style="margin-bottom:8px">ИИ-агенты следят за вашими данными 🐕</div>
       <div class="rows">${rows}</div>
-      ${clientList ? `<div class="sub" style="margin:12px 0 4px">🏆 Ключевые клиенты месяца</div>${clientList}` : ''}`;
+      ${risk ? `<div class="sub" style="margin:12px 0 4px">🤝 Клиенты под риском ухода ${tag(m.risk.real)}</div><div class="rows">${risk}</div>` : ''}`;
   }
 
   private pTasks(m: DashModel) {
-    const list = m.tasks.today; // только реальные задачи на сегодня (демо-POOL убран)
+    const list = m.tasks.today;
     const set = this.doneSet();
     const done = list.filter((t) => t.done || set.has(t.id)).length;
-    const pct = list.length ? Math.round((done / list.length) * 100) : 0;
-    if (!list.length) return `<div class="sub">На сегодня задач из 1С нет — всё под контролем 👍</div>`;
+    const p = list.length ? Math.round((done / list.length) * 100) : 0;
+    if (!list.length) return `<div class="sub">На сегодня срочных задач нет — всё под контролем 👍</div>`;
     const cards = list.map((t) => this.taskCard(t)).join('');
-    return `<div class="qhdr"><div class="qbar"><i style="width:${pct}%"></i></div>
+    return `<div class="qhdr"><div class="qbar"><i style="width:${p}%"></i></div>
       <span class="qrank">${done}/${list.length} · ${DAY_RANK(done, list.length)}</span></div>
     <div class="rows">${cards}</div>`;
   }
 
   private taskCard(t: OwnerTask) {
-    const show = t.managerIndex !== undefined ? `<button class="btn s" data-show="${t.managerIndex}">Показать</button>` : '';
+    const show = t.managerIndex !== undefined && t.managerIndex >= 0 ? `<button class="btn s" data-show="${t.managerIndex}">Показать</button>` : '';
     const done = t.done || this.doneSet().has(t.id);
     const isReal = !!t.source && t.source !== 'демо';
     const badge = t.source ? `<span class="src ${isReal ? 'r' : 'd'}">${t.source}</span>` : '';
@@ -605,7 +609,7 @@ export class GameUI {
         ${badge}
         <span class="pr" style="background:${PRIO[t.priority]}">${PRIOL[t.priority]}</span></div>
       <div class="d">${t.detail}</div><div class="a">→ ${t.action}</div>
-      ${agentForTask(t.id) ? `<div class="agtask">🐕 ${agentForTask(t.id)} взял в работу</div>` : ''}
+      ${t.agent ? `<div class="agtask">🐕 ${t.agent} взял в работу</div>` : ''}
       <div class="bt">${show}<button class="btn k" data-done data-id="${t.id}">${done ? 'Вернуть' : 'Готово'}</button></div></div>`;
   }
 
@@ -620,8 +624,6 @@ export class GameUI {
   }
 
   private bind() {
-    this.content.querySelectorAll('[data-rr]').forEach((b) =>
-      ((b as HTMLElement).onclick = () => { this.revRange = (b as HTMLElement).dataset.rr as any; this.render(); }));
     this.content.querySelectorAll('[data-show]').forEach((b) =>
       ((b as HTMLElement).onclick = () => {
         const i = Number((b as HTMLElement).dataset.show);
@@ -674,7 +676,7 @@ export class GameUI {
     setTimeout(() => { gsap.to(b, { opacity: 0, y: -10, duration: 0.4, onComplete: () => b.remove() }); }, 2600);
   }
 
-  // живой тикер: лента последних РЕАЛЬНЫХ заказов из 1С (стопка из 4), цвет/иконка по типу
+  // живой тикер: лента последних событий (стопка из 4), цвет/иконка по типу
   private tickFeed: { html: string; kind: string }[] = [];
   pushEvent(text: string, kind: 'order' | 'courier' | 'debt' | 'info' = 'info') {
     const cls = kind === 'order' ? 'gold' : kind === 'debt' ? 'dmg' : kind === 'courier' ? 'cool' : '';
@@ -709,56 +711,50 @@ export class GameUI {
       .to(wrap, { opacity: 0, duration: 0.5, ease: 'power2.in' });
   }
 
-  // 🗄 Терминал «база клиентов» Степаныча: быстрый скролл СИНТЕТИЧЕСКИХ (не реальных!) данных,
+  // 🗄 Терминал «база клиентов»: быстрый скролл СИНТЕТИЧЕСКИХ (не реальных!) данных,
   // заблюренных — визуально показывает «ИИ видит всю базу», без показа настоящих клиентов.
   showClientData() {
     document.getElementById('gu-db-ov')?.remove();
     const m = this.model;
-    const total = m?.clients.total ?? 3092;
-    const dormant = m?.dormant ?? 117;
-
+    const total = m?.clients.active ?? 100;
+    const risk = m?.risk.list.length ?? 0;
+    const staff = (m?.staff.list ?? []).filter((s) => s.role === 'accountant').map((s) => firstName(s.name));
     const ri = (n: number) => Math.floor(Math.random() * n);
     const pad = (n: number, l: number) => String(n).padStart(l, '0');
-    const types = ['Студия', 'Салон', 'Барбершоп', 'Бьюти-бар', 'СПА', 'ИП', 'Студия красоты'];
-    const names = ['Аврора', 'Шарм', 'Лотос', 'Глянец', 'Грация', 'Нимфа', 'Мираж', 'Эстетика', 'Каприз',
-      'Багира', 'Жемчуг', 'Орхидея', 'Камелия', 'Вуаль', 'Локон', 'Блеск', 'Фея', 'Магнолия', 'Сапфир', 'Ренессанс'];
-    const cities = ['Москва', 'СПб', 'Краснодар', 'Казань', 'Сочи', 'Ростов', 'Самара', 'Уфа', 'Тюмень', 'Пермь', 'Воронеж', 'Анапа'];
-    const brands = ['Estel', 'Kapous', 'Ollin', 'CONCEPT', 'Bouticle', 'Lebel', 'Selective', 'Dewal'];
-    const stats = ['активен', 'активен', 'спящий', 'новый', 'VIP'];
-
+    const forms = ['ООО', 'ЧП', 'ИП', 'ООО', 'СП'];
+    const names = ['Алока', 'Нур', 'Шарк', 'Зарафшан', 'Ипак Йули', 'Бахор', 'Навруз', 'Гранд', 'Лидер', 'Эко', 'Медикал',
+      'Сармат', 'Тошкент', 'Digital', 'Euro', 'Фарм', 'Мега', 'Строй', 'Агро', 'Тур'];
+    const kinds = ['Трейд', 'Сервис', 'Логистик', 'Строй', 'Фуд', 'Текстиль', 'Групп', 'Авто'];
+    const regimes = ['НДС', 'оборот', 'НДС', 'оборот', 'ИП-фикс'];
+    const stats = ['всё сдано', 'всё сдано', 'в работе', 'ждём первичку', 'долг', 'VIP'];
     const row = () => {
-      const orders = 3 + ri(220);
-      const avg = 4000 + ri(15000);
-      const ltv = orders * avg;
-      const phone = `+7 9${pad(ri(100), 2)} ${pad(ri(1000), 3)}-${pad(ri(100), 2)}-${pad(ri(100), 2)}`;
-      const last = `${pad(1 + ri(28), 2)}.${pad(1 + ri(12), 2)}.202${4 + ri(2)}`;
+      const fee = (15 + ri(45)) * 100_000;
       return `<div class="dbrow">
-        <span class="c-nm">${types[ri(types.length)]} «${names[ri(names.length)]}»</span>
-        <span class="c-ci">${cities[ri(cities.length)]}</span>
-        <span class="c-ph">${phone}</span>
-        <span class="c-or">${orders} зак.</span>
-        <span class="c-av">${ksum(avg)}₽ ср.</span>
-        <span class="c-lt">LTV ${ksum(ltv)}₽</span>
-        <span class="c-br">${brands[ri(brands.length)]}</span>
-        <span class="c-ls">посл. ${last}</span>
+        <span class="c-nm">${forms[ri(forms.length)]} «${names[ri(names.length)]} ${kinds[ri(kinds.length)]}»</span>
+        <span class="c-ci">ИНН ${3 + ri(3)}${pad(ri(1e8), 8)}</span>
+        <span class="c-ph">+998 9${ri(10)} ${pad(ri(1000), 3)}-${pad(ri(100), 2)}-${pad(ri(100), 2)}</span>
+        <span class="c-or">${regimes[ri(regimes.length)]}</span>
+        <span class="c-av">${kmoney(fee)}/мес</span>
+        <span class="c-lt">${staff.length ? staff[ri(staff.length)] : 'бухгалтер'}</span>
+        <span class="c-br">${2 + ri(9)} сотр.</span>
+        <span class="c-ls">с ${pad(1 + ri(12), 2)}.20${19 + ri(7)}</span>
         <span class="c-st">${stats[ri(stats.length)]}</span>
       </div>`;
     };
     const block = Array.from({ length: 28 }, row).join('');
-
     const ov = document.createElement('div');
     ov.id = 'gu-db-ov';
     ov.innerHTML = `
       <div class="x">✕</div>
       <div class="dbh">
-        <div class="t">🐶 СТЕПАНЫЧ · доступ к базе клиентов</div>
-        <div class="s"><span class="dot"></span>подключено к 1С · ${total.toLocaleString('ru-RU')} контрагентов · ${dormant} спящих · знает по каждому: заказы, чек, LTV, бренды, контакты, историю</div>
+        <div class="t">🐶 СТЕПАНЫЧ · база клиентов на обслуживании</div>
+        <div class="s"><span class="dot"></span>${total.toLocaleString('ru-RU')} клиентов · ${risk} под риском ухода · знает по каждому: режим, абонплату, бухгалтера, сроки, долги, историю</div>
       </div>
       <div class="dbwrap">
         <div class="dbrows">${block}${block}</div>
         <div class="scan"></div>
         <div class="gfade"></div>
-        <div class="hint">данные обезличены · нажмите, чтобы закрыть</div>
+        <div class="hint">данные обезличены (пример) · нажмите, чтобы закрыть</div>
       </div>`;
     ov.onclick = () => ov.remove();
     document.body.appendChild(ov);
