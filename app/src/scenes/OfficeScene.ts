@@ -41,6 +41,12 @@ const AGENTS = [
 ] as const;
 const DOG_SCALE = 1.6;
 const LABEL_BG = '#5a4733e0';
+// короткое имя для таблички над столом: «Инна Анатольевна» → «Инна А.»
+const deskName = (full: string) => {
+  const n = firstName(full);
+  const t = n.split(/\s+/);
+  return n.length > 10 && t.length > 1 ? `${t[0]} ${t[1][0]}.` : n;
+};
 
 type Seat = { idx: number; x: number; y: number; char: string; img: Phaser.GameObjects.Image };
 
@@ -138,13 +144,15 @@ export class OfficeScene extends Phaser.Scene {
       if (s.role === 'director' && !this.seats.some((x) => x.x === BOSS_POS.x)) pos = BOSS_POS;
       else if (s.role === 'reception' && !this.seats.some((x) => x.x === RECEPTION.x)) pos = RECEPTION;
       else if (desk < DESKS.length) pos = DESKS[desk++];
+      // столы закончились — занимаем свободное место у входа
+      else if (!this.seats.some((x) => x.x === RECEPTION.x) && !staff.some((o) => o.role === 'reception')) pos = RECEPTION;
       if (!pos) return; // мест больше нет — сотрудник есть в панели, но не в офисе
       const char = LZ_CHARS[idx % LZ_CHARS.length];
       const img = this.add.image(pos.x, pos.y, `lz_${char}_idle`, 3).setOrigin(0.5, 1).setDepth(pos.y);
       const seat = { idx, x: pos.x, y: pos.y, char, img };
       this.seats.push(seat);
       this.seatOf[idx] = seat;
-      const nm = this.label(pos.x, pos.y - 34, firstName(s.name)).setOrigin(0.5, 1).setDepth(pos.y + 1000);
+      const nm = this.label(pos.x, pos.y - 34, deskName(s.name)).setOrigin(0.5, 1).setDepth(pos.y + 1000);
       this.nameObjs[idx] = nm;
     });
   }
@@ -441,7 +449,7 @@ export class OfficeScene extends Phaser.Scene {
     img.setVisible(false);
     this.nameObjs[sIdx]?.setVisible(false);
     const p = this.add.sprite(gx, y + 4, `lz_${char}_run`, 18).setOrigin(0.5, 1).setDepth(y + 4);
-    const tag = this.label(gx, y - 30, firstName(this.model?.staff.list[sIdx]?.name ?? '')).setOrigin(0.5, 1).setDepth(y + 1000);
+    const tag = this.label(gx, y - 30, deskName(this.model?.staff.list[sIdx]?.name ?? '')).setOrigin(0.5, 1).setDepth(y + 1000);
     const follower = { s: p, t: tag };
     this.followers.push(follower);
     const fy = REPORTS_POS.y + 8;

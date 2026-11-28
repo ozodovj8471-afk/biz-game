@@ -34,17 +34,17 @@ export interface StaffMember {
 // Если в real.json придёт список staff — имена и цифры возьмутся оттуда.
 export const STAFF: StaffMember[] = [
   { name: 'Директор', role: 'director', title: 'Руководитель' },
-  { name: 'Наргиза', role: 'chief', title: 'Главный бухгалтер' },
-  { name: 'Дильшод', role: 'accountant', title: 'Бухгалтер' },
-  { name: 'Малика', role: 'accountant', title: 'Бухгалтер' },
-  { name: 'Сардор', role: 'accountant', title: 'Бухгалтер' },
-  { name: 'Елена', role: 'accountant', title: 'Бухгалтер' },
-  { name: 'Шахноза', role: 'accountant', title: 'Бухгалтер' },
-  { name: 'Ирина', role: 'accountant', title: 'Бухгалтер' },
-  { name: 'Бекзод', role: 'accountant', title: 'Бухгалтер' },
-  { name: 'Гульнора', role: 'payroll', title: 'Зарплата и кадры' },
-  { name: 'Тимур', role: 'sales', title: 'Работа с клиентами' },
-  { name: 'Камила', role: 'reception', title: 'Офис-менеджер' },
+  { name: 'Инна Анатольевна', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Наташа', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Дилором', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Зухра', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Диана', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Нуриддин', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Алия', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Рустам', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Таня', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Аня', role: 'accountant', title: 'Бухгалтер' },
+  { name: 'Алина', role: 'accountant', title: 'Бухгалтер' },
 ];
 
 // Регулярные сроки сдачи отчётности/уплаты (день месяца).

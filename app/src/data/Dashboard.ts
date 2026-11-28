@@ -71,6 +71,8 @@ export interface Snapshot {
 export function firstName(full: string): string {
   const t = (full || '').trim().split(/\s+/);
   if (t.length < 2) return t[0] || '';
+  // «Имя Отчество» (Инна Анатольевна) — оставляем как есть
+  if (t.length === 2 && /(вна|вич|ична|кызы|угли|оглы)$/i.test(t[1])) return full.trim();
   if (/^\d+$/.test(t[1])) return full;
   return t[1];
 }
@@ -115,7 +117,7 @@ function demoData(today: Date) {
       : s.role === 'chief' ? ri(4, 7) : Math.round(DEMO_FEES.clients * 0.6); // зарплатчик считает зарплату большинству
     const reportsDue = s.role === 'payroll' ? clients : Math.round(clients * (1.8 + r() * 0.8));
     const reportsDone = Math.min(reportsDue, Math.round(reportsDue * Math.min(1, monthProgress * (0.75 + r() * 0.35))));
-    const overdue = r() < 0.35 ? ri(1, 3) : 0;
+    const overdue = r() < 0.15 ? ri(1, 2) : 0;
     const avgFee = (DEMO_FEES.min + DEMO_FEES.max) / 2;
     const fees = s.role === 'payroll' ? 0 : Math.round(clients * avgFee * (0.8 + r() * 0.4) / 100000) * 100000;
     return { name: s.name, role: s.role, title: s.title, clients, reportsDue, reportsDone, overdue, fees, requests: ri(0, 6) };
