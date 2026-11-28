@@ -250,10 +250,11 @@ export class OfficeScene extends Phaser.Scene {
     // стена: окна, вывеска компании, плакат, растения
     this.add.image(40, 0, 'lz_window').setOrigin(0).setDepth(3);
     this.add.image(360, 0, 'lz_window').setOrigin(0).setDepth(3);
+    const signText = this.add.text(216, 17, BUSINESS.sign, { fontFamily: 'monospace', fontSize: '10px', color: '#ffe6a0', fontStyle: 'bold' }).setOrigin(0.5).setResolution(4).setDepth(6);
+    const sw = Math.max(76, Math.ceil(signText.width) + 14);
     const sg = this.add.graphics().setDepth(5);
-    sg.fillStyle(0x3a2a1a, 1).fillRoundedRect(178, 5, 76, 24, 3);
-    sg.lineStyle(1, 0xcaa15a, 1).strokeRoundedRect(179.5, 6.5, 73, 21, 3);
-    this.add.text(216, 17, BUSINESS.sign, { fontFamily: 'monospace', fontSize: '10px', color: '#ffe6a0', fontStyle: 'bold' }).setOrigin(0.5).setResolution(4).setDepth(6);
+    sg.fillStyle(0x3a2a1a, 1).fillRoundedRect(216 - sw / 2, 5, sw, 24, 3);
+    sg.lineStyle(1, 0xcaa15a, 1).strokeRoundedRect(216 - sw / 2 + 1.5, 6.5, sw - 3, 21, 3);
     this.add.image(96, 6, 'poster_pink').setOrigin(0).setDepth(5).setTint(0xb8d4ff);
     this.add.text(118, 22, BUSINESS.poster, { fontFamily: 'monospace', fontSize: '6px', color: '#f2f6ff', align: 'center', lineSpacing: 1 }).setOrigin(0.5).setResolution(4).setDepth(6);
     this.add.image(146, 4, 'hanging_plant').setOrigin(0).setDepth(6);
