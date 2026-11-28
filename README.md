@@ -14,6 +14,8 @@
 
 Без `real.json` всё работает в **демо-режиме** (каждая цифра помечена «демо»).
 
+**Источник данных — Google-таблица:** настройка в [`scripts/README.md`](scripts/README.md) (скрипт `scripts/sheets_snapshot.py`, шаблоны листов в `scripts/templates/`).
+
 ## Реальные данные: формат `app/public/assets/data/real.json`
 
 Все поля необязательны — чего нет, то показывается как демо.

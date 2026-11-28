@@ -12,7 +12,7 @@ const PRIO: Record<string, string> = { high: '#ff6b6b', med: '#ffb454', low: '#7
 const PRIOL: Record<string, string> = { high: 'Срочно', med: 'Важно', low: 'Можно' };
 const SRC = BUSINESS.dataSourceLabel;
 const tag = (real: boolean) =>
-  `<span class="src ${real ? 'r' : 'd'}">${real ? SRC : 'демо'}</span>`;
+  `<span class="src ${real ? 'sr' : 'sd'}">${real ? SRC : 'демо'}</span>`;
 const fmtDate = (iso: string) => {
   const d = new Date(iso);
   return isNaN(d.getTime()) ? iso : d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
@@ -30,6 +30,7 @@ const DAY_RANK = (done: number, total: number) => {
 };
 // игровой «класс» бухгалтера по поведению данных
 function rpgClass(s: { clients: number; reportsDue: number; reportsDone: number; overdue: number }, avgClients: number): string {
+  if (s.clients === 0 && s.reportsDue === 0) return '💤 Нет клиентов в таблице';
   const ready = s.reportsDue ? s.reportsDone / s.reportsDue : 1;
   if (s.overdue >= 2) return '🔥 Тушит пожары';
   if (s.clients > avgClients * 1.25) return '🐘 Тянет за двоих';
@@ -120,8 +121,8 @@ export class GameUI {
         #game-ui .r .amt{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
         #game-ui .ov{font-size:9px;color:#1c140a;background:#ff8a5a;border-radius:5px;padding:1px 5px;margin-left:6px}
         #game-ui .src{font-size:9px;border-radius:5px;padding:1px 5px;margin-left:6px}
-        #game-ui .src.r{background:#3f5a36;color:#dff0d6}
-        #game-ui .src.d{background:#4a3a26;color:#d9c4a3}
+        #game-ui .src.sr{background:#3f5a36;color:#dff0d6}
+        #game-ui .src.sd{background:#4a3a26;color:#d9c4a3}
         #game-ui .card{background:#2a2014;border:1px solid #4a3a26;border-left-width:4px;border-radius:11px;padding:9px 11px}
         #game-ui .card.done{opacity:.45}
         #game-ui .card .t{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;margin-bottom:3px}
@@ -325,7 +326,7 @@ export class GameUI {
     live.classList.remove('stale', 'off');
     if (!m.live) {
       live.classList.add('off');
-      src.textContent = `нет данных из ${SRC} · демо-режим`;
+      src.textContent = 'нет живых данных · демо-режим';
     } else if (!m.fresh) {
       live.classList.add('stale');
       src.textContent = `${m.source}${m.asOf ? ' · данные за ' + m.asOf : ''}`;
@@ -603,7 +604,7 @@ export class GameUI {
     const show = t.managerIndex !== undefined && t.managerIndex >= 0 ? `<button class="btn s" data-show="${t.managerIndex}">Показать</button>` : '';
     const done = t.done || this.doneSet().has(t.id);
     const isReal = !!t.source && t.source !== 'демо';
-    const badge = t.source ? `<span class="src ${isReal ? 'r' : 'd'}">${t.source}</span>` : '';
+    const badge = t.source ? `<span class="src ${isReal ? 'sr' : 'sd'}">${t.source}</span>` : '';
     return `<div class="card${done ? ' done' : ''}" style="border-left-color:${PRIO[t.priority]}">
       <div class="t"><span class="ic">${t.icon}</span>${t.title}
         ${badge}
