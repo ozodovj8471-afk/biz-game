@@ -153,11 +153,16 @@ async def run_import(kind: str, file: UploadFile = File(...), period: str | None
         raise HTTPException(409, f"Этот файл уже загружался {e.existing.uploaded_at:%d.%m.%Y %H:%M}")
     try:
         if kind == "esf_json":
-            res = extract(data, f.original_name)
-            if res.method != "json":
-                raise ValueError("Ожидается файл .json")
-            f.extracted_text, f.extraction_method = res.text, "json"
-            out = importers.import_esf_json(ctx, res.data, f.id)
+            if (f.original_name or "").lower().endswith(".zip"):
+                docs = importers.json_docs_from_zip(data)
+                f.extraction_method = "zip"
+                out = importers.import_esf_json(ctx, docs, f.id)
+            else:
+                res = extract(data, f.original_name)
+                if res.method != "json":
+                    raise ValueError("Ожидается файл .json или .zip с файлами .json")
+                f.extracted_text, f.extraction_method = res.text, "json"
+                out = importers.import_esf_json(ctx, res.data, f.id)
         else:
             rows = read_table(data, f.original_name)
             if kind == "didox_registry":

@@ -7,7 +7,7 @@ import { useAuth } from "../auth";
 
 const HINTS: Record<string, string> = {
   didox_registry: "Выгрузка «Реестр документов» из Didox (Excel/CSV). Колонки распознаются по заголовкам (номер, дата, Вх/Исх или ИНН продавца/покупателя, ИНН контрагента, договор, суммы, статус, ID у роуминга). Счета-фактуры загружаются как ЭСФ (только итоги — строки товаров реестр не содержит, их можно дополнить из JSON), «Акт» — как акт оказанных услуг, «ТТН» — как накладная. Произвольные документы, а также новые документы со статусом «Удален» и «Отказано» не загружаются. Повторный импорт обновляет статусы уже загруженных документов.",
-  esf_json: "JSON-документ ЭСФ из soliq.uz / Didox (один документ или массив). Сохраняются все товарные строки.",
+  esf_json: "JSON-документ ЭСФ из soliq.uz / Didox (один документ или массив) либо ZIP-архив с несколькими файлами .json. Сохраняются все товарные строки. Если ЭСФ уже загружена из реестра Didox, она дополняется строками и отправляется на повторную проверку.",
   bank_statement: "Выписка банка в Excel/CSV: дата, номер, ИНН, наименование, дебет/кредит (или сумма со знаком), назначение. Дубликаты пропускаются.",
   counterparties: "Справочник контрагентов из 1С (Excel): наименование, ИНН, реквизиты. Существующие карточки дополняются, а не перезаписываются.",
   contracts: "Справочник договоров из 1С (Excel): номер, дата, ИНН контрагента, сумма, валюта, срок, предмет.",
@@ -37,7 +37,7 @@ export default function Imports() {
           <Card size="small" title={meta.import_kinds?.[kind]}>
             <Typography.Paragraph type="secondary">{HINTS[kind]}</Typography.Paragraph>
             {kind === "osv" && <Input placeholder="Период ГГГГ-ММ, например 2026-03" value={period} onChange={(e) => setPeriod(e.target.value)} style={{ marginBottom: 12, width: 300 }} />}
-            <DropUpload disabled={!can("write")} accept={kind === "esf_json" ? ".json" : ".xlsx,.xls,.csv"} onFile={async (file) => {
+            <DropUpload disabled={!can("write")} accept={kind === "esf_json" ? ".json,.zip" : ".xlsx,.xls,.csv"} onFile={async (file) => {
               try {
                 const r = (await api.post(`/imports/${kind}`, formData(file, kind === "osv" ? { period } : undefined))).data;
                 setResult(r); reload();

@@ -178,3 +178,35 @@ def test_didox_registry_inout_format(org):
     # ЭСФ без договора и без акта — требуется «первичный документ (акт или накладная)», а не именно накладная
     inv77 = api.get(f"/invoices/{by['77']['id']}")
     assert "missing_primary_any" in {f["code"] for f in inv77["latest_run"]["findings"]}
+
+
+def test_esf_json_zip_after_registry(org):
+    """ZIP с несколькими JSON ЭСФ: ЭСФ из реестра дополняются строками (по ID в роуминге), новые создаются, битый файл — ошибка строки."""
+    import json as _json
+    import zipfile
+
+    api, o = org
+    s = next_inn()
+    upload(api, "didox_registry", [["Вх/Исх", "Статус", "Документ (тип)", "Наименование контрагента", "ИНН контрагента", "Номер документа",
+                                    "Дата документа", "Сумма без НДС", "Сумма НДС", "Сумма с НДС", "ID у роуминга"],
+                                   ["Вх.", "Подписан", "Счет-фактура без акта", "OOO DELTA", s, "D-1", "2026-11-10",
+                                    1000.0, 120.0, 1120.0, "aaaabbbbccccddddeeeeffff"]])
+
+    def esf(no, fid):
+        return {"FacturaId": fid, "FacturaDoc": {"FacturaNo": no, "FacturaDate": "2026-11-10"}, "SellerTin": s, "BuyerTin": o["inn"],
+                "ProductList": {"Products": [{"OrdNo": 1, "Name": "Услуги хостинга", "Count": 1, "Summa": 1000, "DeliverySum": 1000,
+                                              "VatRate": 12, "VatSum": 120, "DeliverySumWithVat": 1120}]}}
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("a/D-1.json", _json.dumps(esf("D-1 ", "aaaabbbbccccddddeeeeffff")))
+        z.writestr("D-2.json", _json.dumps([esf("D-2", "111122223333444455556666")]))
+        z.writestr("broken.json", "{not json")
+        z.writestr("readme.txt", "ignored")
+    r = api.post("/imports/esf_json", files={"file": ("esf.zip", buf.getvalue(), "application/zip")})
+    assert r["stats"] == {"created": 1, "existing": 1, "lines_added": 1}, r
+    assert len(r["errors"]) == 1 and "broken.json" in r["errors"][0]["error"], r
+    d1 = [i for i in api.get("/invoices") if i["number"] == "D-1"][0]
+    assert len(api.get(f"/invoices/{d1['id']}")["items"]) == 1 and d1["verification_status"] == "pending"
+    # не ZIP и не JSON — понятная ошибка
+    api.post("/imports/esf_json", files={"file": ("x.zip", b"garbage", "application/zip")}, expect=400)

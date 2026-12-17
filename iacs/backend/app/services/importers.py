@@ -158,11 +158,43 @@ def _add_lines(ctx, inv: Invoice, data: dict, source: str, file_id: int | None) 
     inv._lines_added = True
 
 
+ZIP_MAX_FILES, ZIP_MAX_BYTES = 5000, 200 * 1024 * 1024
+
+
+def json_docs_from_zip(data: bytes) -> list:
+    """Архив с JSON-файлами ЭСФ (массовая выгрузка). Читаются только *.json; размер распаковки ограничен."""
+    import io
+    import json
+    import zipfile
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError("Файл не является ZIP-архивом")
+    names = [i for i in zf.infolist() if not i.is_dir() and i.filename.lower().endswith(".json")]
+    if not names:
+        raise ValueError("В архиве нет файлов .json")
+    if len(names) > ZIP_MAX_FILES or sum(i.file_size for i in names) > ZIP_MAX_BYTES:
+        raise ValueError(f"Архив слишком большой (не более {ZIP_MAX_FILES} файлов и 200 МБ в распакованном виде)")
+    docs = []
+    for i in names:
+        try:
+            obj = json.loads(zf.read(i).decode("utf-8-sig"))
+        except Exception as e:
+            docs.append({"_zip_error": f"{i.filename}: не удалось прочитать JSON ({e})"})
+            continue
+        docs.extend(obj if isinstance(obj, list) else [obj])
+    return docs
+
+
 def import_esf_json(ctx, obj, file_id) -> dict:
     docs = obj if isinstance(obj, list) else [obj]
     stats, errors, ids = {"created": 0, "existing": 0}, [], []
     for i, d in enumerate(docs, 1):
         try:
+            if isinstance(d, dict) and "_zip_error" in d:
+                errors.append({"row": i, "error": d["_zip_error"]})
+                continue
             with ctx.db.begin_nested():  # ошибка в строке откатывает только эту строку
                 data = parse_esf_json(d)
                 if not data["number"] or not data["date"]:
