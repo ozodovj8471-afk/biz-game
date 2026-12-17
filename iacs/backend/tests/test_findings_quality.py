@@ -102,3 +102,22 @@ def test_prepayment_term_and_payment_check_without_bank_statement(org):
     assert od["severity"] == "info" and "16.11.2026" in od["description"] and "предоплата 100%" in od["description"], od
     assert "не загружена" in od["description"]
     assert f["limit_used_fully"]["severity"] == "info" and "limit_near" not in f
+
+
+def test_documents_to_request_report(org):
+    api, o = org
+    cp = next_inn()
+    docs = []
+    for n, d in (("Q-1", "2026-10-31"), ("Q-2", "2026-11-30")):
+        e = _esf(o, cp, n, d, [(f"Услуги охраны за {'октябрь' if n == 'Q-1' else 'ноябрь'} 2026", 1, 300000)])
+        e["contractdoc"] = {"contractno": "ОХ-5", "contractdate": "2026-01-10"}
+        docs.append(e)
+    _upload(api, docs)
+    api.post("/invoices/verify-pending")
+    rep = api.get("/reports/documents_to_request")
+    rows = [r for r in rep["rows"] if r["inn"] == cp]
+    assert rows[0]["document"] == "Договор № ОХ-5 от 10.01.2026" and rows[0]["count"] == 2 and rows[0]["total"] == 672000
+    acts = [r["document"] for r in rows[1:]]
+    assert acts == ["Акт оказанных услуг к ЭСФ № Q-1 от 31.10.2026", "Акт оказанных услуг к ЭСФ № Q-2 от 30.11.2026"], acts
+    assert api.get("/reports/documents_to_request?format=xlsx").content[:2] == b"PK"
+    assert api.get("/reports/documents_to_request?format=pdf").content[:4] == b"%PDF"

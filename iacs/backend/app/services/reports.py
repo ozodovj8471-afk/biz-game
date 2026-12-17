@@ -18,6 +18,7 @@ REPORTS = {
     "invoices_with_discrepancies": "ЭСФ с расхождениями",
     "contracts_over_limit": "Договоры с превышением лимита",
     "missing_primary": "Отсутствующие (не найденные в базе) первичные документы",
+    "documents_to_request": "Документы для запроса у контрагентов",
     "unconfirmed_operations": "Неподтверждённые операции",
     "supplier_debt": "Задолженность поставщикам",
     "tax_results": "Результаты налогового контроля",
@@ -150,7 +151,50 @@ def build(ctx, key: str, today: date | None = None) -> dict:
         return {"title": REPORTS[key] + (f" за {last}" if last else " — ОСВ не загружена"), "rows": rows, "columns": [
             C("counterparty", "Контрагент (1С)"), C("inn", "ИНН"), C("osv", "Сальдо 6010 по 1С (Кт−Дт)", "money"),
             C("system", "Задолженность по системе", "money"), C("diff", "Разница", "money"), C("note", "Результат")]}
+    if key == "documents_to_request":
+        return _documents_to_request(ctx, inv_q)
     raise KeyError(key)
+
+
+MISSING_DOCS = {"missing_act_services": "Акт оказанных услуг", "missing_act_works": "Акт выполненных работ",
+                "missing_waybill": "Накладная", "missing_acceptance_act": "Акт приёма-передачи",
+                "missing_other": "Первичный документ", "missing_primary_any": "Первичный документ (акт или накладная)"}
+
+
+def _documents_to_request(ctx, inv_q) -> dict:
+    """Что запросить у каждого контрагента, по последней проверке каждой ЭСФ: договоры (номер из ЭСФ) и первичные документы.
+    Источник — замечания проверки, поэтому список учитывает, какой документ нужен по характеру операции."""
+    db = ctx.db
+    groups: dict = {}
+
+    def put(i, doc, why):
+        cp = i.counterparty.name if i.counterparty else (i.seller_name or "")
+        g = groups.setdefault((cp, i.seller_inn, doc), {"counterparty": cp, "inn": i.seller_inn, "document": doc, "why": why,
+                                                        "invoices": [], "total": 0.0, "count": 0})
+        g["invoices"].append(f"№ {i.number}" + (f" от {i.date:%d.%m.%Y}" if i.date else ""))
+        g["total"] = money(g["total"] + (i.total_amount or 0))
+        g["count"] += 1
+
+    for i in db.scalars(inv_q.where(Invoice.esf_status.notin_(["rejected", "cancelled"]))):
+        run = db.scalar(select(VerificationRun).where(VerificationRun.invoice_id == i.id).order_by(VerificationRun.id.desc()).limit(1))
+        if not run:
+            continue
+        for f in run.findings:
+            if f.code == "contract_not_found":
+                doc = ("Договор № " + i.contract_number + (f" от {i.contract_date:%d.%m.%Y}" if i.contract_date else "")
+                       if i.contract_number else "Договор (номер в ЭСФ не указан)")
+                put(i, doc, "договор не найден в базе")
+            elif f.code == "contract_ambiguous" and "не действует на дату" in (f.description or ""):
+                put(i, "Договор или доп. соглашение, действовавшие на дату ЭСФ", "договор в базе есть, но не действует на дату ЭСФ")
+            elif f.code in MISSING_DOCS:
+                put(i, f"{MISSING_DOCS[f.code]} к ЭСФ № {i.number}" + (f" от {i.date:%d.%m.%Y}" if i.date else ""),
+                    "первичный документ не найден в базе")
+    rows = sorted(groups.values(), key=lambda r: (r["counterparty"].lower(), not r["document"].startswith("Договор"), r["document"]))
+    for r in rows:
+        r["invoices"] = ", ".join(r["invoices"][:20]) + (f" и ещё {len(r['invoices']) - 20}" if len(r["invoices"]) > 20 else "")
+    return {"title": REPORTS["documents_to_request"], "rows": rows, "columns": [
+        C("counterparty", "Контрагент"), C("inn", "ИНН"), C("document", "Что запросить"), C("why", "Причина"),
+        C("invoices", "ЭСФ"), C("count", "Кол-во ЭСФ", "int"), C("total", "Сумма ЭСФ с НДС", "money")]}
 
 
 def _fmt(v, t):
