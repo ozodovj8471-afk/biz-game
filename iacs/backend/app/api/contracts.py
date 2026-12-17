@@ -39,6 +39,9 @@ class ContractIn(BaseModel):
     auto_prolongation: bool = False
     payment_terms: str | None = None
     payment_days: int | None = None
+    monthly_amount: float | None = None
+    payment_day: int | None = None
+    payment_day_month: str | None = None
     prepayment_percent: float | None = None
     delivery_terms: str | None = None
     acceptance_terms: str | None = None
@@ -67,6 +70,12 @@ def _check(d: dict):
         raise HTTPException(400, "Неизвестный тип суммы договора")
     if d["direction"] not in ("purchase", "sale"):
         raise HTTPException(400, "Направление договора: purchase или sale")
+    if d.get("payment_day") is not None and not 1 <= d["payment_day"] <= 31:
+        raise HTTPException(400, "День оплаты — число от 1 до 31")
+    if d.get("payment_day_month") not in (None, "current", "next"):
+        raise HTTPException(400, "Месяц оплаты: current (текущий) или next (следующий)")
+    if d.get("payment_day") and not d.get("payment_day_month"):
+        raise HTTPException(400, "Укажите, к какому месяцу относится день оплаты: текущему или следующему")
     if d.get("valid_to") and d.get("date") and d["valid_to"] < d["date"]:
         raise HTTPException(400, "Срок действия не может заканчиваться раньше даты договора")
 
@@ -112,6 +121,53 @@ def create_contract(data: ContractIn, ctx: OrgContext = Depends(org_writer)):
     c = contract_store.create_contract(ctx, d)
     ctx.db.commit()
     return {"id": c.id}
+
+
+@router.get("/contracts/{cid}/monthly")
+def monthly_schedule(cid: int, ctx: OrgContext = Depends(org_reader)):
+    """Помесячная сверка периодической платы: ожидаемая сумма (с учётом ДС и неполных месяцев), ЭСФ месяца, срок и оплата."""
+    from sqlalchemy import func
+
+    from app.models import PaymentAllocation
+    from app.services import rent
+    from app.services.normalize import money
+    from app.core.config import get_settings
+
+    c = ctx.get(Contract, cid)
+    start = c.valid_from or c.date
+    if not start or not any(effective_terms(c, d)["terms"]["monthly_amount"]["value"] for d in [start, date.today()]):
+        return {"months": [], "reason": "В договоре не указаны плата в месяц или дата начала действия"}
+    tol = get_settings().amount_tolerance
+    today = date.today()
+    end = effective_terms(c, today)["terms"]["valid_to"]["value"]
+    last = today if c.auto_prolongation or not end or end > today else end
+    invs = rent.contract_invoices(ctx.db, c, "in" if c.direction == "purchase" else "out")
+    paid = dict(ctx.db.execute(select(PaymentAllocation.invoice_id, func.coalesce(func.sum(PaymentAllocation.amount), 0))
+                               .where(PaymentAllocation.invoice_id.in_([i.id for i in invs] or [0]))
+                               .group_by(PaymentAllocation.invoice_id)).all())
+    months = []
+    for y, m in rent.months_between(start, last):
+        exp = rent.expected_for_month(c, y, m)
+        if exp is None:
+            continue
+        mi = [i for i in invs if (i.date.year, i.date.month) == (y, m)]
+        billed = money(sum(rent.invoice_rent_base(c, i)[0] for i in mi))
+        due = rent.due_date(c, y, m)
+        total = money(sum(i.total_amount or 0 for i in mi))
+        pay = money(sum(paid.get(i.id, 0) for i in mi))
+        if not mi:
+            status = "no_invoice"
+        elif any(abs(billed - o) <= tol for o in exp["options"]):
+            status = "ok"
+        else:
+            status = "mismatch"
+        months.append({"period": rent.month_title(y, m), "year": y, "month": m, "expected": exp["options"][-1] if exp["partial"] else exp["monthly"],
+                       "expected_options": exp["options"], "partial": exp["partial"], "days": exp["days"], "source": exp["source"],
+                       "invoices": [{"id": i.id, "number": i.number, "date": i.date, "total_amount": i.total_amount} for i in mi],
+                       "billed": billed, "difference": money(billed - exp["monthly"]) if mi and not exp["partial"] else None,
+                       "status": status, "due_date": due, "paid": pay,
+                       "overdue": bool(due and today > due and mi and pay < total - tol)})
+    return {"months": months, "vat_included": c.vat_included}
 
 
 @router.post("/contracts/{cid}/confirm")
@@ -261,6 +317,7 @@ class SupplementIn(BaseModel):
     new_subject: str | None = None
     new_payment_terms: str | None = None
     new_payment_days: int | None = None
+    new_monthly_amount: float | None = None
     new_currency: str | None = None
     new_requisites: str | None = None
     other_changes: list[dict] | None = None

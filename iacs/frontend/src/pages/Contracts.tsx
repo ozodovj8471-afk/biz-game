@@ -101,6 +101,11 @@ export function ContractForm({ open, initial, onClose, onSaved }: { open: boolea
           <Col span={18}><Form.Item name="payment_terms" label="Порядок оплаты"><Input.TextArea rows={2} /></Form.Item></Col>
           <Col span={3}><Form.Item name="payment_days" label="Срок оплаты, дн."><InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
           <Col span={3}><Form.Item name="prepayment_percent" label="Предоплата, %"><InputNumber style={{ width: "100%" }} min={0} max={100} /></Form.Item></Col>
+          <Col span={8}><Form.Item name="monthly_amount" label="Плата в месяц (аренда, абонентская плата)" tooltip="С НДС или без — как отмечено «Сумма включает НДС»">
+            <InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
+          <Col span={4}><Form.Item name="payment_day" label="Оплата до числа"><InputNumber style={{ width: "100%" }} min={1} max={31} /></Form.Item></Col>
+          <Col span={6}><Form.Item name="payment_day_month" label="месяца"><Select allowClear options={[
+            { value: "current", label: "текущего (аванс)" }, { value: "next", label: "следующего" }]} /></Form.Item></Col>
           <Col span={12}><Form.Item name="delivery_terms" label="Порядок поставки / оказания"><Input.TextArea rows={2} /></Form.Item></Col>
           <Col span={12}><Form.Item name="acceptance_terms" label="Порядок приёмки (акты)"><Input.TextArea rows={2} /></Form.Item></Col>
           <Col span={12}><Form.Item name="liability_terms" label="Ответственность"><Input.TextArea rows={2} /></Form.Item></Col>
@@ -204,6 +209,8 @@ export function ContractCard() {
           ["Направление", DIRECTIONS[c.direction]], ["Предмет", t.subject.value], ["Лимит / сумма", limitTxt],
           ["Срок действия", <>{fmtDate(t.valid_to.value)} {c.auto_prolongation && <Tag>автопролонгация</Tag>}</>],
           ["Оплата", <>{t.payment_terms.value || "—"} {t.payment_days.value ? <Tag>{t.payment_days.value} дн.</Tag> : null}</>],
+          ...(t.monthly_amount?.value ? [["Плата в месяц", <>{fmtMoney(t.monthly_amount.value, c.currency)} {c.vat_included ? "с НДС" : "без НДС"}
+            {c.payment_day ? <Tag>до {c.payment_day} числа {c.payment_day_month === "current" ? "текущего" : "следующего"} месяца</Tag> : null}</>] as [string, any]] : []),
         ]} />
       </Card>
       <Card>
@@ -245,7 +252,7 @@ export function ContractCard() {
               <Table<any> size="small" rowKey="id" dataSource={data.supplements} pagination={false}
                 columns={[{ title: "ДС", render: (_, r) => `№ ${r.number} от ${fmtDate(r.date)}` }, { title: "В силе с", dataIndex: "effective_from", render: fmtDate },
                   { title: "Изменения", render: (_, r) => [r.new_amount && `сумма → ${fmtMoney(r.new_amount)}`, r.new_valid_to && `срок → ${fmtDate(r.new_valid_to)}`,
-                    r.new_subject && "предмет", r.new_payment_terms && "оплата", r.new_payment_days && `срок оплаты → ${r.new_payment_days} дн.`, r.new_currency && `валюта → ${r.new_currency}`].filter(Boolean).join("; ") },
+                    r.new_subject && "предмет", r.new_payment_terms && "оплата", r.new_payment_days && `срок оплаты → ${r.new_payment_days} дн.`, r.new_monthly_amount && `плата в месяц → ${fmtMoney(r.new_monthly_amount)}`, r.new_currency && `валюта → ${r.new_currency}`].filter(Boolean).join("; ") },
                   { title: "Статус", dataIndex: "status" }]} />
               <Typography.Title level={5} style={{ marginTop: 16 }}>История изменения условий</Typography.Title>
               <Table<any> size="small" rowKey="id" dataSource={data.term_changes} pagination={false}
@@ -270,6 +277,7 @@ export function ContractCard() {
                   { title: "Файл", dataIndex: "file_id", render: (f) => f && <a onClick={() => openFile(f)}>открыть</a> }]} />
               {cmp && <CompareView cmp={cmp} />}
             </>) },
+          ...(t.monthly_amount?.value ? [{ key: "monthly", label: "Помесячно", children: <MonthlyTab id={Number(id)} /> }] : []),
           { key: "ops", label: `Операции (${data.invoices.length} ЭСФ)`, children: (
             <>
               <Table<any> size="small" rowKey="id" dataSource={data.invoices} pagination={false}
@@ -287,6 +295,30 @@ export function ContractCard() {
       <ContractForm open={edit} initial={{ ...c, counterparty_id: c.counterparty_id }} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />
       <RedactionModal open={redOpen} contractId={Number(id)} onClose={() => setRedOpen(false)} onDone={() => { setRedOpen(false); reload(); }} />
     </>
+  );
+}
+
+const MONTH_STATUS: Record<string, [string, string]> = {
+  ok: ["green", "совпадает"], mismatch: ["orange", "расхождение"], no_invoice: ["default", "нет ЭСФ"],
+};
+
+function MonthlyTab({ id }: { id: number }) {
+  const { data } = useLoad<any>(`/contracts/${id}/monthly`);
+  if (!data) return null;
+  if (!data.months.length) return <Typography.Text type="secondary">{data.reason || "Нет месяцев для сверки"}</Typography.Text>;
+  return (
+    <Table<any> size="small" rowKey="period" dataSource={data.months} pagination={false}
+      columns={[
+        { title: "Месяц", dataIndex: "period", render: (v, r) => <>{v}{r.partial && <Tag style={{ marginLeft: 6 }}>{r.days} дн.</Tag>}</> },
+        { title: `По договору (${data.vat_included ? "с НДС" : "без НДС"})`, align: "right",
+          render: (_, r) => <span title={r.source}>{r.expected_options.map((x: number) => fmtMoney(x)).join(" / ")}</span> },
+        { title: "ЭСФ", render: (_, r) => r.invoices.map((i: any) => <div key={i.id}><Link to={`/invoices/${i.id}`}>№ {i.number} от {fmtDate(i.date)}</Link></div>) },
+        { title: "Выставлено", dataIndex: "billed", align: "right", render: (v, r) => (r.invoices.length ? fmtMoney(v) : "—") },
+        { title: "Разница", dataIndex: "difference", align: "right", render: (v) => (v ? <span style={{ color: "#d4380d" }}>{fmtMoney(v)}</span> : "—") },
+        { title: "Сверка", dataIndex: "status", render: (s) => <Tag color={MONTH_STATUS[s][0]}>{MONTH_STATUS[s][1]}</Tag> },
+        { title: "Оплатить до", dataIndex: "due_date", render: (v, r) => <>{fmtDate(v)}{r.overdue && <Tag color="red" style={{ marginLeft: 6 }}>просрочено</Tag>}</> },
+        { title: "Оплачено", dataIndex: "paid", align: "right", render: (v) => fmtMoney(v) },
+      ]} />
   );
 }
 

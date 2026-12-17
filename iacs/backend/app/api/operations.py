@@ -13,7 +13,7 @@ from app.api.common import archive, clean, restore, to_dict
 from app.core import audit
 from app.core.db import utcnow
 from app.core.deps import OrgContext, org_reader, org_writer
-from app.models import (DECISIONS, Contract, Counterparty, Invoice, InvoiceItem, InvoicePrimaryLink, InvoiceSpecificationLink,
+from app.models import (DECISIONS, Contract, Counterparty, Invoice, InvoicePrimaryLink, InvoiceSpecificationLink,
                         Payment, PaymentAllocation, PrimaryDocument, PrimaryDocumentItem, Specification, StoredFile,
                         VerificationDecision, VerificationFinding, VerificationRun)
 from app.services import linking, storage

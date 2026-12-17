@@ -47,6 +47,10 @@ class Contract(Base, OrgMixin, TimestampMixin, ArchiveMixin):
     auto_prolongation: Mapped[bool] = mapped_column(Boolean, default=False)
     payment_terms: Mapped[str | None] = mapped_column(Text)
     payment_days: Mapped[int | None] = mapped_column(Integer)
+    # периодическая плата (аренда, абонентская плата): сумма в месяц и день оплаты — числа текущего или следующего месяца
+    monthly_amount: Mapped[float | None] = mapped_column(Money)
+    payment_day: Mapped[int | None] = mapped_column(Integer)
+    payment_day_month: Mapped[str | None] = mapped_column(String(10))  # current | next
     prepayment_percent: Mapped[float | None] = mapped_column(Money)
     delivery_terms: Mapped[str | None] = mapped_column(Text)
     acceptance_terms: Mapped[str | None] = mapped_column(Text)
@@ -100,6 +104,7 @@ class Supplement(Base, OrgMixin, TimestampMixin, ArchiveMixin):
     new_subject: Mapped[str | None] = mapped_column(Text)
     new_payment_terms: Mapped[str | None] = mapped_column(Text)
     new_payment_days: Mapped[int | None] = mapped_column(Integer)
+    new_monthly_amount: Mapped[float | None] = mapped_column(Money)
     new_currency: Mapped[str | None] = mapped_column(String(3))
     new_requisites: Mapped[str | None] = mapped_column(Text)
     other_changes: Mapped[list | None] = mapped_column(JsonB)  # [{"clause": "5.1", "description": "..."}]

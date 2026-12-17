@@ -448,6 +448,10 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
             ev["amount"] = _ev(c, m)
             res["warnings"].append(f"Сумма договора указана только прописью — распознана как {fmt_num(value)} сум, проверьте.")
     m, c = _find(main, r"(?:ежемесячн\w+\s+)?(?:арендн\w+|абонентск\w+)\s+плат\w*[^;]{0,120}?составляет\s+" + NUM, ("price", "payment"))
+    if not m:  # «стоимость аренды в месяц составляет …», «… составляет 5 000 000 сум в месяц»
+        m, c = _find(main, r"(?:аренд\w*|абонентск\w*|пользовани\w*)[^;]{0,120}?(?:составляет|составит)\s+" + NUM
+                     + r"\s*(?:\([^)]*\)\s*)?" + CUR_RX + r"?[^.;]{0,40}?(?:в\s+месяц|ежемесячно|за\s+(?:один\s+|каждый\s+)?месяц)",
+                     ("price", "payment"))
     if m:
         res["monthly_amount"] = to_number(m.group(1))
         ev["monthly_amount"] = _ev(c, m)
@@ -511,6 +515,13 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
     if m:
         res["payment_days"] = int(m.group(1))
         ev["payment_days"] = _ev(c, m)
+    # день оплаты периодической платы: аванс до N числа текущего месяца имеет приоритет над «N числа следующего месяца»
+    if res.get("payment_day_of_current_month"):
+        res["payment_day"], res["payment_day_month"] = res["payment_day_of_current_month"], "current"
+        ev["payment_day"] = ev["payment_day_of_current_month"]
+    elif res.get("payment_day_of_next_month"):
+        res["payment_day"], res["payment_day_month"] = res["payment_day_of_next_month"], "next"
+        ev["payment_day"] = ev["payment_day_of_next_month"]
     m, c = _find(clauses, r"(?:предоплат\w*|аванс\w*)[^.]{0,40}?(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:предоплат|аванс)", ("payment",))
     if m:
         res["prepayment_percent"] = float(m.group(1) or m.group(2))
@@ -560,9 +571,20 @@ def parse_supplement(text: str) -> dict:
     clauses = split_clauses(text)
     m, c = _find(clauses, r"(?:сумм\w*|стоимост\w*)[^.]{0,120}?(?:составляет|составит|увелич\w*\s+до|уменьш\w*\s+до|изложить[^.]*?)\s*"
                  + NUM)
+    monthly = re.compile(r"в\s+месяц|ежемесячн|за\s+(?:один\s+|каждый\s+)?месяц|арендн\w*\s+плат|абонентск\w*\s+плат", re.I)
+    if m and monthly.search(c["text"]):
+        m = None  # сумма в месяц (аренда, абонентская плата) — это не общая сумма договора
     if m:
         res["new_amount"] = to_number(m.group(1))
         res["changes"].append({"field": "amount", "clause": c["number"], "text": _ev(c, m)["text"]})
+    m, c = _find(clauses, r"(?:арендн\w*|абонентск\w*|ежемесячн\w*)\s+плат\w*(?:(?!\.\s).){0,120}?(?:составляет|составит|устанавлива\w*"
+                 r"|в\s+размере|увелич\w*\s+до|уменьш\w*\s+до|изложить[^.]*?)\s*" + NUM)
+    if not m:
+        m, c = _find(clauses, r"(?:аренд\w*|абонентск\w*|пользовани\w*)(?:(?!\.\s).){0,120}?(?:составляет|составит)\s+" + NUM
+                     + r"\s*(?:\([^)]*\)\s*)?" + CUR_RX + r"?[^.;]{0,40}?(?:в\s+месяц|ежемесячно|за\s+(?:один\s+|каждый\s+)?месяц)")
+    if m:
+        res["new_monthly_amount"] = to_number(m.group(1))
+        res["changes"].append({"field": "monthly_amount", "clause": c["number"], "text": _ev(c, m)["text"]})
     m, c = _find(clauses, r"(?:срок\w*\s+действия|действует|продл\w*)[^.]{0,120}?(?:до|по)\s+" + DATE_RX)
     if m:
         res["new_valid_to"] = to_date(m.group(1))

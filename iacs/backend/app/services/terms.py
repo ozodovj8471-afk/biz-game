@@ -16,10 +16,11 @@ TERM_FIELDS = {
     "payment_terms": "new_payment_terms",
     "payment_days": "new_payment_days",
     "currency": "new_currency",
+    "monthly_amount": "new_monthly_amount",
 }
 FIELD_TITLES = {"amount": "Сумма договора", "amount_type": "Тип суммы", "valid_to": "Срок действия",
                 "subject": "Предмет", "payment_terms": "Условия оплаты", "payment_days": "Срок оплаты (дн.)",
-                "currency": "Валюта", "requisites": "Реквизиты"}
+                "currency": "Валюта", "requisites": "Реквизиты", "monthly_amount": "Плата в месяц"}
 
 
 def contract_label(c: Contract) -> str:

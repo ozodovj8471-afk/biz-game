@@ -19,7 +19,7 @@ from app.core.config import get_settings
 from app.core.db import utcnow
 from app.models import (ExchangeRate, Invoice, InvoiceSpecificationLink, Payment, PaymentAllocation,
                         VerificationFinding, VerificationRun)
-from app.services import linking
+from app.services import linking, rent
 from app.services.norms import NormBook
 from app.services.normalize import money, norm_docnum, tokens
 from app.services.payments import PAYMENT_DIR
@@ -445,6 +445,80 @@ class Checker:
                     self.ok(3, f"Лимит договора соблюдён: использовано {fmt(total_used)} из {fmt(limit)}, остаток {fmt(remaining)}")
         self.context["limit"] = lim_info
         self._check_spec_prices()
+        self._check_rent()
+
+    def _check_rent(self):
+        """Периодическая плата (аренда, абонентская плата): сумма ЭСФ против платы в месяц, повтор месяца, пропущенные месяцы."""
+        c, inv = self.contract, self.inv
+        if not inv.date or inv.kind != "standard" or not value(self.terms, "monthly_amount"):
+            return
+        if (value(self.terms, "currency") or "UZS") != inv.currency:
+            return
+        y, m = inv.date.year, inv.date.month
+        exp = rent.expected_for_month(c, y, m)
+        period = rent.month_title(y, m)
+        base, note = rent.invoice_rent_base(c, inv)
+        vat_txt = "с НДС" if c.vat_included else "без НДС"
+        self.context["rent"] = {"period": period, "base": base, "expected": exp, "note": note}
+        if exp is None:
+            self.add(3, "info", "rent_out_of_term", "ЭСФ за месяц вне срока договора",
+                     f"ЭСФ от {inv.date:%d.%m.%Y} относится к месяцу «{period}», в котором договор не действовал.",
+                     doc=self.cdoc(), action="Проверить период в ЭСФ и срок действия договора.")
+            return
+        monthly, src = exp["monthly"], exp["source"]
+        tail = f" ({note})" if note else ""
+        if any(abs(base - o) <= self.tol for o in [round(monthly, 2)] + exp["options"]):
+            if exp["partial"] and abs(base - monthly) > self.tol:
+                self.ok(3, f"Плата за неполный месяц «{period}» ({exp['days']} из {exp['days_in_month']} дн.): {fmt(base)} {vat_txt} — "
+                           f"пропорционально {fmt(monthly)} в месяц ({src}){tail}")
+            else:
+                self.ok(3, f"Сумма ЭСФ за «{period}» {fmt(base)} {vat_txt} соответствует плате в месяц ({src}){tail}")
+        else:
+            k = round(base / monthly) if monthly else 0
+            if k >= 2 and abs(base - k * monthly) <= self.tol * k:
+                self.add(3, "info", "rent_several_months", f"ЭСФ на плату за {k} мес.",
+                         f"Сумма {fmt(base)} {vat_txt} = {k} × {fmt(monthly)} ({src}){tail}.", doc=self.cdoc(), clause=src,
+                         action="Проверить, за какие месяцы выставлена ЭСФ, и отсутствие отдельных ЭСФ за эти месяцы.")
+            else:
+                diff = money(base - monthly)
+                part = (f" Договор действовал {exp['days']} из {exp['days_in_month']} дн. месяца, пропорциональная сумма — "
+                        + " или ".join(fmt(o) for o in exp["options"]) + ".") if exp["partial"] else ""
+                self.add(3, "orange", "rent_amount_mismatch", "Сумма ЭСФ не совпадает с платой в месяц по договору",
+                         f"ЭСФ за «{period}»: {fmt(base)} {vat_txt}; по договору ({src}) — {fmt(monthly)} в месяц; "
+                         f"разница {'+' if diff > 0 else ''}{fmt(diff)} ({diff / monthly * 100:+.1f}%).{part}{tail}",
+                         doc=self.cdoc(), clause=src,
+                         risk="Расходы и НДС к зачёту не подтверждены условиями договора на разницу.",
+                         action="Проверить, есть ли доп. соглашение об изменении платы (изменение письмом или уведомлением "
+                                "действует, только если это предусмотрено договором — проверить пункт договора); загрузить ДС "
+                                "в систему или запросить у арендодателя исправленную ЭСФ.")
+        # тот же месяц уже выставлен
+        first, last = rent.month_bounds(y, m)
+        others = rent.contract_invoices(self.db, c, inv.direction, exclude_id=inv.id)
+        same = [x for x in others if first <= x.date <= last]
+        if same:
+            together = money(base + sum(rent.invoice_rent_base(c, x)[0] for x in same))
+            lst = "; ".join(f"{inv_label(x)} на {fmt(x.total_amount)}" for x in same[:5])
+            if any(abs(together - o) <= self.tol for o in exp["options"]):
+                self.add(3, "info", "rent_month_split", f"Плата за «{period}» выставлена несколькими ЭСФ",
+                         f"Вместе с {lst} — {fmt(together)}, что соответствует плате за месяц.", doc=self.cdoc())
+            else:
+                self.add(3, "yellow", "rent_month_repeat", f"За «{period}» по договору уже есть ЭСФ",
+                         f"По договору за этот месяц также выставлено: {lst}. Вместе {fmt(together)} {vat_txt} при плате "
+                         f"{fmt(monthly)} в месяц.", doc=self.cdoc(), risk="Возможно двойное начисление платы за один месяц.",
+                         action="Проверить период каждой ЭСФ; при повторе — отказать или запросить корректировку.")
+        # пропущенные месяцы с начала договора (не ранее 12 месяцев до ЭСФ)
+        start = c.valid_from or c.date
+        if start:
+            fy, fm = rent.add_month(y, m, -12)
+            frm = max(start, date(fy, fm, 1))
+            prev_last = first.replace(day=1)
+            billed = {(x.date.year, x.date.month) for x in others}
+            missing = [(yy, mm) for yy, mm in rent.months_between(frm, prev_last)[:-1]
+                       if (yy, mm) not in billed and rent.expected_for_month(c, yy, mm)]
+            if missing:
+                self.add(3, "info", "rent_months_missing", "Нет ЭСФ за предыдущие месяцы договора",
+                         "Не найдены ЭСФ за: " + ", ".join(rent.month_title(yy, mm) for yy, mm in missing) + ".",
+                         doc=self.cdoc(), action="Проверить, выставлены ли ЭСФ за эти месяцы (возможно, не загружены в систему).")
 
     def _check_duplicates(self):
         inv = self.inv
@@ -685,7 +759,20 @@ class Checker:
             self.add(5, "info", "no_payment", "Оплата не найдена в базе",
                      "Платежи по ЭСФ в базе не найдены (банковская выписка могла быть не загружена).")
         # Срок оплаты
-        if self.contract and remaining > self.tol:
+        rent_due = rent.due_date(self.contract, inv.date.year, inv.date.month) \
+            if self.contract and inv.date and value(self.terms, "monthly_amount") else None
+        if rent_due and remaining > self.tol:
+            when = "текущего" if self.contract.payment_day_month == "current" else "следующего"
+            self.context["payment"]["due_date"] = rent_due.isoformat()
+            if self.today > rent_due:
+                ev = ((self.contract.extracted or {}).get("evidence") or {}).get("payment_day") or {}
+                src = contract_label(self.contract) + (f", п. {ev['clause']}" if ev.get("clause") else "")
+                self.add(5, "yellow", "payment_overdue", "Просрочена оплата",
+                         f"Плата за «{rent.month_title(inv.date.year, inv.date.month)}» вносится не позднее "
+                         f"{self.contract.payment_day} числа {when} месяца ({src}) — до {rent_due:%d.%m.%Y}; "
+                         f"неоплаченный остаток {fmt(remaining)}.", doc=self.cdoc(), clause=src,
+                         risk="Риск неустойки за просрочку оплаты.", action="Запланировать оплату.", norms=("LAW_CONTRACT_BASE",))
+        elif self.contract and remaining > self.tol:
             days = value(self.terms, "payment_days")
             if days is not None:
                 base_date = max([d.date for d in self.primary_docs if d.date] + ([inv.date] if inv.date else []), default=None)

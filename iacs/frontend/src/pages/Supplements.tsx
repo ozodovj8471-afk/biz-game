@@ -24,7 +24,7 @@ export default function Supplements() {
       setInfo(r);
       const f = r.fields || {};
       const vals: any = { file_id: r.file.id, extracted: f };
-      ["number", "new_amount", "new_subject", "new_payment_terms", "new_payment_days", "new_requisites"].forEach((k) => f[k] != null && (vals[k] = f[k]));
+      ["number", "new_amount", "new_monthly_amount", "new_subject", "new_payment_terms", "new_payment_days", "new_requisites"].forEach((k) => f[k] != null && (vals[k] = f[k]));
       DATES.forEach((k) => f[k] && (vals[k] = dayjs(f[k])));
       if (r.contract_candidates?.length === 1) vals.contract_id = r.contract_candidates[0].id;
       if (f.changes?.length) vals.other_changes = f.changes;
@@ -44,7 +44,7 @@ export default function Supplements() {
           { title: "Контрагент", dataIndex: "counterparty_name" },
           { title: "В силе с", render: (_, r) => fmtDate(r.effective_from || r.date) },
           { title: "Изменения", render: (_, r) => [r.new_amount && `сумма → ${fmtMoney(r.new_amount)}`, r.new_valid_to && `срок → ${fmtDate(r.new_valid_to)}`, r.new_subject && "предмет",
-            r.new_payment_terms && "порядок оплаты", r.new_payment_days && `срок оплаты → ${r.new_payment_days} дн.`, r.new_currency && `валюта → ${r.new_currency}`, r.other_changes?.length && `прочие (${r.other_changes.length})`].filter(Boolean).join("; ") },
+            r.new_payment_terms && "порядок оплаты", r.new_payment_days && `срок оплаты → ${r.new_payment_days} дн.`, r.new_monthly_amount && `плата в месяц → ${fmtMoney(r.new_monthly_amount)}`, r.new_currency && `валюта → ${r.new_currency}`, r.other_changes?.length && `прочие (${r.other_changes.length})`].filter(Boolean).join("; ") },
           { title: "Статус", dataIndex: "status", render: (s) => <Tag color={s === "active" ? "green" : "default"}>{s === "active" ? "действует" : s}</Tag> },
           { title: "", render: (_, r) => <>{r.file_id && <a onClick={() => openFile(r.file_id)}>файл</a>} {can("archive") && <ArchiveButton url={`/supplements/${r.id}/archive`} onDone={reload} />}</> },
         ]} />
@@ -75,6 +75,7 @@ export default function Supplements() {
             <Col span={8}><Form.Item name="new_amount" label="Новая сумма договора"><InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
             <Col span={8}><Form.Item name="new_valid_to" label="Новый срок действия"><DatePicker format="DD.MM.YYYY" style={{ width: "100%" }} /></Form.Item></Col>
             <Col span={8}><Form.Item name="new_payment_days" label="Новый срок оплаты, дн."><InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
+            <Col span={8}><Form.Item name="new_monthly_amount" label="Новая плата в месяц"><InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
             <Col span={8}><Form.Item name="new_currency" label="Новая валюта"><Select allowClear options={["UZS", "USD", "EUR", "RUB"].map((v) => ({ value: v }))} /></Form.Item></Col>
             <Col span={16}><Form.Item name="new_subject" label="Новый предмет"><Input /></Form.Item></Col>
             <Col span={24}><Form.Item name="new_payment_terms" label="Новый порядок оплаты"><Input.TextArea rows={2} /></Form.Item></Col>
