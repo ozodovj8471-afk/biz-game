@@ -7,7 +7,7 @@ import re
 from datetime import date
 
 from app.services.normalize import to_date, to_number
-from app.services.parsing import DATE_RX, NUM, find_accounts, find_inns, split_clauses
+from app.services.parsing import DATE_RX, NUM, amount_words_mismatches, find_accounts, fmt_num, find_inns, split_clauses
 
 
 def _f(severity, code, title, description, clause=None, risk=None, action=None, norms=()):
@@ -52,6 +52,14 @@ def analyze_contract(contract, own_org, counterparty, today: date | None = None,
                           "В тексте не найдено ни одного расчётного счёта (20 цифр).", clause="реквизиты сторон",
                           risk="Затруднена идентификация получателя платежа.", action="Дополнить реквизиты."))
 
+    # --- сумма цифрами и прописью
+    for w in amount_words_mismatches(clauses):
+        out.append(_f("orange", "amount_words_mismatch", "Сумма цифрами не совпадает с суммой прописью",
+                      f"В п. {w['clause']} сумма цифрами — {fmt_num(w['number'])}, прописью — «{w['words']}» "
+                      f"({fmt_num(w['words_value'])}).", clause=f"п. {w['clause']}",
+                      risk="Неопределённость размера обязательства; спор о цене; расхождение с суммами в ЭСФ и актах.",
+                      action="Уточнить сумму у контрагента и оформить исправление (дополнительное соглашение)."))
+
     # --- существенные условия
     if not (contract.subject or "").strip():
         out.append(_f("red", "no_subject", "Не определён предмет договора",
@@ -63,7 +71,8 @@ def analyze_contract(contract, own_org, counterparty, today: date | None = None,
                       "Тип суммы — фиксированная/предельная, но сумма не указана.", clause="раздел «Цена»",
                       action="Указать сумму или изменить тип суммы на «по факту»/«бессуммовой»."))
     if contract.amount_type in ("no_amount", "by_fact") and has_text:
-        if not re.search(r"спецификац|прейскурант|тариф|расц[её]нк|заявк|сч[её]т[ау]? на оплату|стоимость\s+(?:единицы|часа)|цена\s+единиц", low):
+        if not re.search(r"спецификац|прейскурант|тариф|расц[её]нк|заявк|сч[её]т[ау]? на оплату|стоимость\s+(?:единицы|часа)|цена\s+единиц"
+                         r"|арендн\w*\s+плат|абонентск\w*\s+плат|ежемесячн\w*\s+(?:плат|стоимост)|за\s+1\s+кв\.?\s*м|приложени\w*\s+к\s+договору", low):
             out.append(_f("orange", "no_price_mechanism", "Отсутствует порядок определения стоимости",
                           "Договор без фиксированной суммы, но порядок определения цены (спецификации, тарифы, "
                           "прейскурант, заявки) не найден.", clause="раздел «Цена и порядок расчётов»",

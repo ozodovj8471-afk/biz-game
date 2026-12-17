@@ -7,7 +7,7 @@
 import re
 from datetime import date
 
-from app.services.normalize import digits, norm_inn, to_date, to_number
+from app.services.normalize import digits, norm_inn, ru_words_to_int, to_date, to_number
 
 NUM = r"(\d{1,3}(?:[ \u00a0'.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
 DATE_RX = r"(\d{1,2}[./]\d{1,2}[./]\d{2,4}|[«\"]?\d{1,2}[»\"]?\s+[а-яё]+\s+\d{4}|\d{4}-\d{2}-\d{2})"
@@ -23,8 +23,8 @@ CLAUSE_CATEGORIES = [
     ("liability", ["ответственност", "штраф", "неустойк", r"\bпен[иеюя]", "javobgarlik"]),
     ("force_majeure", ["форс", "непреодолим"]),
     ("disputes", ["спор", "арбитраж", "низо"]),
-    ("term", ["срок действия", "действия договора", "amal qilish"]),
-    ("termination", ["расторжен", "расторгн", "прекращен", "bekor qilish"]),
+    ("termination", ["расторжен", "расторгн", "bekor qilish"]),
+    ("term", ["срок действия", "действия договора", "срок аренды", "срок субаренды", "amal qilish", "прекращен"]),
     ("confidentiality", ["конфиденциальн", "maxfiy"]),
     ("personal_data", ["персональн"]),
     ("ethics", ["корпоративной этики", "антикоррупц"]),
@@ -41,6 +41,10 @@ OWN_PARENTS = {
     "termination": {"term", "other"},
     "liability": {"other", "obligations"},
 }
+
+ORDINAL_DAYS = {"первого": 1, "второго": 2, "третьего": 3, "четвертого": 4, "четвёртого": 4, "пятого": 5, "шестого": 6,
+                "седьмого": 7, "восьмого": 8, "девятого": 9, "десятого": 10, "пятнадцатого": 15, "двадцатого": 20,
+                "двадцать пятого": 25, "тридцатого": 30}
 
 CLAUSE_START = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+(.+)$")
 
@@ -76,19 +80,23 @@ def split_clauses(text: str) -> list[dict]:
     """Разбивает текст на пункты по нумерации «1.», «2.3.», «4.1.2». Раздел наследует категорию заголовка;
     у каждого пункта есть и собственная категория по его тексту («own»)."""
     clauses: list[dict] = []
+    appendix = False
     for raw in (text or "").splitlines():
         line = raw.strip()
-        if not line:
+        if not line or re.fullmatch(r"\d{1,14}", line):  # номера страниц и штрих-коды колонтитулов
             continue
+        if clauses and re.match(r"^приложение\s*(?:№|n)?\s*\d+\s*$|^приложение\s*(?:№|n)\s*\d+\b.{0,60}к\s+договор", line, re.I) \
+                and any(c["number"] for c in clauses):
+            appendix = True  # приложения (акты, правила) со своей нумерацией — не смешиваются с пунктами договора
         m = CLAUSE_START.match(line)
         if m and not re.match(r"^\d{1,2}\.\d{1,2}\.\d{2,4}", line):  # не дата
             number, rest = m.group(1), m.group(2)
             is_section = "." not in number and (rest.isupper() or len(rest) < 70)
-            clauses.append({"number": number, "text": rest, "is_section": is_section})
+            clauses.append({"number": number, "text": rest, "is_section": is_section, "appendix": appendix})
         elif clauses:
             clauses[-1]["text"] += " " + line
         else:
-            clauses.append({"number": None, "text": line, "is_section": False})
+            clauses.append({"number": None, "text": line, "is_section": False, "appendix": appendix})
     section_cat, section_title = "other", None
     out: list[dict] = []
     for c in clauses:
@@ -101,10 +109,12 @@ def split_clauses(text: str) -> list[dict]:
         own = categorize(c["text"][:250])
         if c["is_section"]:
             section_cat, section_title = categorize(c["text"][:120]), c["text"].strip()[:200]
-            out.append({"number": c["number"], "title": section_title, "text": c["text"], "category": section_cat, "own": section_cat})
+            out.append({"number": c["number"], "title": section_title, "text": c["text"], "category": section_cat, "own": section_cat,
+                        "section": section_cat, "appendix": c["appendix"]})
             continue
         category = own if (section_cat in ("price", "other") and own == "payment") else (section_cat if section_cat != "other" else own)
-        out.append({"number": c["number"], "title": section_title, "text": c["text"], "category": category, "own": own})
+        out.append({"number": c["number"], "title": section_title, "text": c["text"], "category": category, "own": own,
+                    "section": section_cat, "appendix": c["appendix"]})
     return out
 
 
@@ -117,13 +127,16 @@ def categorize(s: str, default: str = "other") -> str:
 
 
 def clauses_of(clauses: list[dict], cat: str) -> list[dict]:
-    """Пункты категории: по разделу, а также подпункты других разделов, чей собственный текст относится к категории
-    (с вложенными подпунктами: 8.2 → 8.2.1, 8.2.2)."""
-    sel = [c for c in clauses if c["number"] and "." in c["number"] and
-           (c["category"] == cat or (c.get("own") == cat and c["category"] in OWN_PARENTS.get(cat, set())))]
+    """Пункты категории из раздела договора этой категории; если такого раздела нет — подпункты других разделов,
+    чей собственный текст относится к категории (приёмка в разделе «Стоимость» и т.п.). Вложенные подпункты
+    добавляются (8.2 → 8.2.1). Приложения со своей нумерацией не учитываются."""
+    main = [c for c in clauses if c["number"] and "." in c["number"] and not c.get("appendix")]
+    sel = [c for c in main if c.get("section") == cat] or [c for c in main if c["category"] == cat]
+    if not sel:
+        sel = [c for c in main if c.get("own") == cat and c["category"] in OWN_PARENTS.get(cat, set())]
     nums = {c["number"] for c in sel}
-    for c in clauses:
-        if c["number"] and c["number"] not in nums and any(c["number"].startswith(n + ".") for n in nums):
+    for c in main:
+        if c["number"] not in nums and any(c["number"].startswith(n + ".") for n in nums):
             sel.append(c)
             nums.add(c["number"])
     order = {id(c): i for i, c in enumerate(clauses)}
@@ -132,7 +145,7 @@ def clauses_of(clauses: list[dict], cat: str) -> list[dict]:
 
 def _find(clauses: list[dict], pattern: str, cats: tuple[str, ...] | None = None, flags=re.I):
     rx = re.compile(pattern, flags)
-    ordered = sorted(clauses, key=lambda c: 0 if cats and c["category"] in cats else 1)
+    ordered = sorted(clauses, key=lambda c: (1 if c.get("appendix") else 0, 0 if cats and c["category"] in cats else 1))
     for c in ordered:
         m = rx.search(c["text"])
         if m:
@@ -149,8 +162,10 @@ def _ev(c: dict | None, m) -> dict | None:
             "text": s[start: (m.end() + 80) if m else 200].strip()}
 
 
-SELLER_WORDS = ("исполнител", "поставщик", "продав", "подрядчик", "bajaruvchi", "yetkazib beruvchi", "sotuvchi")
-BUYER_WORDS = ("заказчик", "покупател", "buyurtmachi", "xaridor")
+SELLER_WORDS = ("исполнител", "поставщик", "продав", "подрядчик", "арендодател", "субарендодател", "лизингодател", "ссудодател",
+                "bajaruvchi", "yetkazib beruvchi", "sotuvchi", "ijaraga beruvchi")
+BUYER_WORDS = ("заказчик", "покупател", "арендатор", "субарендатор", "лизингополучател", "ссудополучател",
+               "buyurtmachi", "xaridor", "ijarachi")
 
 
 def _role_near(text: str, start: int, end: int) -> str | None:
@@ -226,6 +241,28 @@ def find_accounts(text: str) -> list[str]:
     return list(dict.fromkeys(re.findall(r"(?<!\d)(\d{20})(?!\d)", (text or "").replace(" ", ""))))
 
 
+def fmt_num(v) -> str:
+    s = f"{v:,.2f}".replace(",", " ")
+    return s[:-3] if s.endswith(".00") else s.replace(".", ",")
+
+
+def amount_words_mismatches(clauses: list[dict]) -> list[dict]:
+    """Суммы, у которых число цифрами не совпадает с числом прописью: «21 030 000,00 (Семнадцать миллионов …) сумов».
+    Сравнивается целая часть; если пропись не в именительном падеже или не по-русски — сверка не выполняется."""
+    out = []
+    for c in clauses:
+        for m in re.finditer(NUM + r"\s*\(([^()]{3,200})\)", c["text"]):
+            num = to_number(m.group(1))
+            words = ru_words_to_int(m.group(2))
+            if num is None or words is None or num < 1000:
+                continue
+            if int(num) != words:
+                out.append({"clause": c["number"], "number": num, "words": m.group(2).strip(), "words_value": words,
+                            "text": f"П. {c['number']}: сумма цифрами {fmt_num(num)} не совпадает с суммой прописью "
+                                    f"«{m.group(2).strip()}» ({fmt_num(words)})"})
+    return out
+
+
 def parse_contract(text: str, own_inn: str | None = None, own_name: str | None = None) -> dict:
     clauses = split_clauses(text)
     flat = (text or "")[:6000]
@@ -277,12 +314,16 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
     res["bank_accounts"] = find_accounts(text)
 
     # Предмет
-    subj_clause = next((c for c in clauses if c["category"] == "subject" and c["number"] and "." in c["number"]), None)
+    main = [c for c in clauses if c["number"] and "." in c["number"] and not c.get("appendix")]
+    subj_clause = next((c for c in main if re.search(
+        r"предмет\w*\s+(?:настоящего\s+)?договора\s+явля|предоставляет[^.]{0,80}в\s+(?:суб)?аренду|принимает\s+в\s+(?:суб)?аренду"
+        r"|обязуется\s+(?:оказать|оказывать|выполнить|поставить|передать|продать)", c["text"], re.I)), None) \
+        or next((c for c in main if c["category"] == "subject"), None)
     if subj_clause:
         res["subject"] = subj_clause["text"][:1000]
         ev["subject"] = _ev(subj_clause, None)
     low = (text or "").lower()
-    if re.search(r"оказ\w* .{0,40}услуг|услуг\w* .{0,30}оказ|xizmat", low):
+    if re.search(r"оказ\w* .{0,40}услуг|услуг\w* .{0,30}оказ|xizmat|в\s+(?:суб)?аренду|арендн\w+\s+плат", low):
         st = "services"
     elif re.search(r"выполн\w* .{0,40}работ|подряд", low):
         st = "works"
@@ -301,6 +342,12 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
         res["currency"] = {"долл": "USD", "usd": "USD", "$": "USD", "евро": "EUR", "eur": "EUR", "€": "EUR",
                            "руб": "RUB", "rub": "RUB"}.get(cur, "UZS")
         ev["amount"] = _ev(c, m)
+    m, c = _find(main, r"(?:ежемесячн\w+\s+)?(?:арендн\w+|абонентск\w+)\s+плат\w*[^;]{0,120}?составляет\s+" + NUM, ("price", "payment"))
+    if m:
+        res["monthly_amount"] = to_number(m.group(1))
+        ev["monthly_amount"] = _ev(c, m)
+    for w in amount_words_mismatches(main):
+        res["warnings"].append(w["text"])
     if re.search(r"бессуммов|не является суммов|рамочн", low):
         res["amount_type"] = "no_amount"
     elif re.search(r"по факту (?:оказан|постав|выполн)|определяется (?:на основании|по) (?:акт|счет|счёт|спецификац|заявк)"
@@ -320,7 +367,7 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
         res["vat_rate"] = float(m.group(1))
 
     # Срок действия
-    m, c = _find(clauses, r"(?:действует|действия|вступает в силу)[^.]{0,120}?(?:до|по)\s+" + DATE_RX, ("term", "other"))
+    m, c = _find(clauses, r"(?:действует|действия|вступает в силу|срок\s+(?:суб)?аренды|срок\s+договора)(?:(?!\.\s).){0,160}?(?:\bдо|\bпо)\s+" + DATE_RX, ("term", "other"))
     if m:
         res["valid_to"] = to_date(m.group(1))
         ev["valid_to"] = _ev(c, m)
@@ -339,8 +386,24 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
     if m:
         res["payment_day_of_next_month"] = int(m.group(1))
         ev["payment_day_of_next_month"] = _ev(c, m)
-    m, c = _find(clauses, r"в течение\s+(\d{1,3})\s*(?:\([^)]*\)\s*)?(банковских|рабочих|календарных)?\s*дн", ("payment",))
-    if m and c and c["category"] == "payment":
+    m, c = None, None
+    for cl in pay:
+        for mm in re.finditer(r"в течение\s+(\d{1,3})\s*(?:\([^)]*\)\s*)?(банковских|рабочих|календарных)?\s*дн", cl["text"], re.I):
+            a = max(cl["text"].rfind(". ", 0, mm.start()), cl["text"].rfind("; ", 0, mm.start()))
+            b = cl["text"].find(". ", mm.end())
+            ctx_s = cl["text"][a + 1: b if b > 0 else len(cl["text"])].lower()  # предложение с найденным сроком
+            if not re.search(r"перв\w+\s+месяц|обеспечени|обеспечительн|возвра|недостающ|залог|депозит", ctx_s):
+                m, c = mm, cl
+                break
+        if m:
+            break
+    m2, c2 = _find(pay, r"не позднее\s+(\d{1,2}|" + "|".join(ORDINAL_DAYS) + r")[-\w]*\s*(?:\([^)]*\)\s*)?числа\s+"
+                        r"(?:каждого\s+)?(?:текущего|расч[её]тного|оплачиваемого)\s+месяца")
+    if m2:
+        g = m2.group(1).lower()
+        res["payment_day_of_current_month"] = int(g) if g.isdigit() else ORDINAL_DAYS[g]
+        ev["payment_day_of_current_month"] = _ev(c2, m2)
+    if m:
         res["payment_days"] = int(m.group(1))
         ev["payment_days"] = _ev(c, m)
     m, c = _find(clauses, r"(?:предоплат\w*|аванс\w*)[^.]{0,40}?(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:предоплат|аванс)", ("payment",))

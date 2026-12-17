@@ -63,3 +63,64 @@ def test_purchase_role_and_two_column_requisites():
     # наименование не найдено в тексте — направление не угадывается, выдаётся предупреждение
     p = parse_contract(TEXT, "300000025", "ООО «Другая фирма»")
     assert "direction" not in p and any("направление" in w for w in p["warnings"])
+
+
+LEASE = """ДОГОВОР СУБАРЕНДЫ НЕЖИЛОГО ПОМЕЩЕНИЯ № 7/2
+г. Ташкент «01» Декабрь 2026 года
+ООО «GAMMA», именуемое в дальнейшем «Субарендодатель», в лице директора А., с одной стороны и ООО «DELTA TRADE»,
+именуемое в дальнейшем «Субарендатор», в лице директора Б., с другой стороны, заключили настоящий Договор:
+1. Общие положения
+1.1. Субарендодатель предоставляет, а Субарендатор принимает в субаренду нежилое помещение площадью 50 кв.м.
+1.2. Срок субаренды по Договору составляет: с 01.12.2026 по 31.10.2027 включительно.
+1.3. Право субаренды Помещения не может быть предметом залога.
+2. Платежи и расчеты по договору
+2.1. Ежемесячная арендная плата за Помещение составляет 10 000 000,00 (Девять миллионов) сумов 00 тийинов без НДС.
+2.2. Субарендатор производит оплату за первый месяц в течение 20 (двадцати) рабочих дней со дня вступления в силу Договора.
+Начиная со второго месяца, Субарендатор оплачивает арендную плату не позднее пятого числа каждого расчетного месяца.
+2.3. Помимо платежей, Субарендатор обязуется перечислить в течение 15 (пятнадцати) рабочих дней
+обеспечительный взнос в размере 1 000 000 (Один миллион) сумов.
+3. Порядок передачи и возврата Помещения
+3.1. Возврат Помещения производится в день, указанный в уведомлении о досрочном расторжении Договора.
+4. Изменение, расторжение, прекращение действия договора
+4.1. Договор может быть расторгнут по соглашению Сторон. Уведомление направляется за 30
+5
+11639082
+(Тридцать) календарных дней.
+5. Реквизиты Сторон
+ИНН: 300000041 ИНН: 300000058
+Приложение № 2
+к Договору субаренды № 7/2
+1. Правила пользования электроприборами.
+1.1. Запрещается расторжение пломб на счётчиках.
+"""
+
+
+def test_lease_contract():
+    p = parse_contract(LEASE, "300000058", "ООО «Delta Trade»")
+    assert p["direction"] == "purchase" and p["counterparty_inn"] == "300000041"  # мы — субарендатор
+    assert p["subject"].startswith("Субарендодатель предоставляет") and p["subject_type"] == "services"
+    assert str(p["valid_to"]) == "2027-10-31"
+    assert p["monthly_amount"] == 10_000_000 and p["vat_included"] is False
+    assert p.get("payment_days") is None and p["payment_day_of_current_month"] == 5  # 20 и 15 дней — первый месяц и депозит
+    assert p["termination_terms"].startswith("4.1") and "1.1 Запрещается" not in p["termination_terms"]
+    # пропись: 10 000 000 ≠ «Девять миллионов»; «1 000 000 (Один миллион)» совпадает; колонтитул «11639082 (Тридцать)» игнорируется
+    assert len(p["warnings"]) == 1 and "П. 2.1" in p["warnings"][0] and "10 000 000" in p["warnings"][0] and "(9 000 000)" in p["warnings"][0], p["warnings"]
+
+
+def test_amount_words_finding_in_contract_analysis():
+    from types import SimpleNamespace as NS
+
+    from app.services.contract_analysis import analyze_contract
+    from app.services.normalize import ru_words_to_int
+
+    assert ru_words_to_int("Семнадцать миллионов девятьсот двадцать шесть тысяч пятьсот") == 17_926_500
+    assert ru_words_to_int("двадцати") is None  # не именительный падеж — не сверяем
+    c = NS(text=LEASE, number="7/2", date=None, subject="аренда", amount=None, amount_type="by_fact", payment_terms="x",
+           payment_days=None, subject_type="services", acceptance_terms="акт", valid_from=None, valid_to=None,
+           auto_prolongation=False, liability_terms="x", termination_terms="x", required_documents=[], vat_included=False,
+           vat_rate=None, currency="UZS", direction="purchase", delivery_terms=None, special_terms=None, supplements=[])
+    res = analyze_contract(c, NS(inn="300000058", name="DELTA TRADE", vat_payer=True), None)
+    items = res["findings"] if isinstance(res, dict) and "findings" in res else res
+    f = [x for x in items if x["code"] == "amount_words_mismatch"]
+    assert len(f) == 1 and f[0]["clause"] == "п. 2.1"
+    assert not [x for x in items if x["code"] == "no_price_mechanism"]  # арендная плата — порядок цены определён
