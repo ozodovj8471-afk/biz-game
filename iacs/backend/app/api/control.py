@@ -320,7 +320,8 @@ def queue(ctx: OrgContext = Depends(org_reader)):
         Invoice.organization_id == ctx.org_id, Invoice.archived_at.is_(None), Invoice.direction == "in", Invoice.decision_status.is_(None))
     order = {"red": 0, "orange": 1, "yellow": 2, "green": 3, "pending": 4}
     rows = [{"id": i.id, "number": i.number, "date": i.date, "seller_name": i.counterparty.name if i.counterparty else i.seller_name,
-             "seller_inn": i.seller_inn, "total_amount": i.total_amount, "verification_status": i.verification_status}
+             "seller_inn": i.seller_inn, "total_amount": i.total_amount, "verification_status": i.verification_status,
+             "needs_recheck": i.needs_recheck, "recheck_reason": i.recheck_reason}
             for i in ctx.db.scalars(q)]
     rows.sort(key=lambda r: (order.get(r["verification_status"], 9), str(r["date"])))
     return rows

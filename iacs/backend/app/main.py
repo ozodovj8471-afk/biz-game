@@ -11,6 +11,7 @@ from app.api import admin, auth, contracts, control, counterparties, files, oper
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.security import hash_password
+from app.services import recheck  # noqa: F401  — отметка ЭСФ к перепроверке при изменении документов
 from app.models import User
 
 logging.basicConfig(level=logging.INFO)

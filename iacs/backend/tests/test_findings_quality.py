@@ -121,3 +121,28 @@ def test_documents_to_request_report(org):
     assert acts == ["Акт оказанных услуг к ЭСФ № Q-1 от 31.10.2026", "Акт оказанных услуг к ЭСФ № Q-2 от 30.11.2026"], acts
     assert api.get("/reports/documents_to_request?format=xlsx").content[:2] == b"PK"
     assert api.get("/reports/documents_to_request?format=pdf").content[:4] == b"%PDF"
+
+
+def test_recheck_after_contract_upload(org):
+    api, o = org
+    cp, other = next_inn(), next_inn()
+    e = _esf(o, cp, "K-1", "2026-11-30", [("Охрана объекта за ноябрь 2026", 1, 300000)])
+    e["contractdoc"] = {"contractno": "ОХ-9", "contractdate": "2026-01-10"}
+    _upload(api, [e, _esf(o, other, "K-2", "2026-11-30", [("Уборка за ноябрь 2026", 1, 100000)])])
+    api.post("/invoices/verify-pending")
+    assert "contract_not_found" in _findings(api, "K-1")
+    inv = {i["number"]: i for i in api.get("/invoices")}
+    assert not inv["K-1"]["needs_recheck"]
+
+    api.post("/contracts", {"counterparty_inn": cp, "direction": "purchase", "number": "ОХ-9", "date": "2026-01-10",
+                            "subject_type": "services", "amount_type": "by_fact", "status": "active"})
+    inv = {i["number"]: i for i in api.get("/invoices")}
+    assert inv["K-1"]["needs_recheck"] and inv["K-1"]["recheck_reason"] == "После проверки добавлен договор № ОХ-9"
+    assert not inv["K-2"]["needs_recheck"]  # другой контрагент не затронут
+    q = {r["number"]: r for r in api.get("/verification/queue")}
+    assert q["K-1"]["needs_recheck"]
+
+    r = api.post("/invoices/verify-pending")
+    assert r["checked"] == 1
+    inv = {i["number"]: i for i in api.get("/invoices")}
+    assert not inv["K-1"]["needs_recheck"] and inv["K-1"]["contract_label"] == "№ ОХ-9 от 10.01.2026"

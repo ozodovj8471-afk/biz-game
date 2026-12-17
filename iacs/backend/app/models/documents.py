@@ -239,6 +239,8 @@ class Invoice(Base, OrgMixin, TimestampMixin, ArchiveMixin):
     currency: Mapped[str] = mapped_column(String(3), default="UZS")
     is_foreign: Mapped[bool] = mapped_column(Boolean, default=False)  # инвойс нерезидента (не ЭСФ)
     verification_status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
+    needs_recheck: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # документы изменились после проверки
+    recheck_reason: Mapped[str | None] = mapped_column(String(300))
     decision_status: Mapped[str | None] = mapped_column(String(30))
     source: Mapped[str] = mapped_column(String(20), default="manual")  # manual, esf_json, didox_excel, pdf
     file_id: Mapped[int | None] = mapped_column(ForeignKey("stored_files.id"))

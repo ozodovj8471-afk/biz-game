@@ -1081,4 +1081,12 @@ def _jsonable(o):
 
 
 def verify_invoice(ctx, inv: Invoice, use_ai: bool = False, today: date | None = None) -> VerificationRun:
-    return Checker(ctx, inv, use_ai=use_ai, today=today).run()
+    # сама проверка (автосвязи, анализ) не должна снова помечать ЭСФ контрагента к перепроверке
+    ctx.db.info["recheck_suspended"] = True
+    try:
+        run = Checker(ctx, inv, use_ai=use_ai, today=today).run()
+        inv.needs_recheck, inv.recheck_reason = False, None
+        ctx.db.flush()
+    finally:
+        ctx.db.info.pop("recheck_suspended", None)
+    return run

@@ -417,7 +417,8 @@ def verify(iid: int, data: VerifyIn, ctx: OrgContext = Depends(org_writer)):
 def verify_pending(ctx: OrgContext = Depends(org_writer)):
     ctx.require("verify")
     ids = list(ctx.db.scalars(select(Invoice.id).where(Invoice.organization_id == ctx.org_id, Invoice.archived_at.is_(None),
-                                                       Invoice.verification_status == "pending", Invoice.direction == "in")))
+                                                       or_(Invoice.verification_status == "pending", Invoice.needs_recheck.is_(True)),
+                                                       Invoice.direction == "in")))
     res = {}
     for iid in ids:
         i = ctx.db.get(Invoice, iid)

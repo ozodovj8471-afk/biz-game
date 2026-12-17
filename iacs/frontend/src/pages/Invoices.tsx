@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Button, Card, Checkbox, Col, DatePicker, Divider, Empty, Form, Input, InputNumber, List, Modal, Popconfirm, Radio, Row, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Checkbox, Col, DatePicker, Divider, Empty, Form, Input, InputNumber, List, Modal, Popconfirm, Radio, Row, Select, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
 import { CheckCircleOutlined, FilePdfOutlined, FileSearchOutlined, LinkOutlined, PlusOutlined, RobotOutlined, SafetyCertificateOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, download, openFile, showErr } from "../api";
@@ -45,7 +45,7 @@ export function Invoices() {
         {can("write") && <Button loading={checking} icon={<SafetyCertificateOutlined />} onClick={async () => {
           setChecking(true);
           try { const r = (await api.post("/invoices/verify-pending")).data; message.success(`Проверено ЭСФ: ${r.checked}`); reload(); } catch (e) { showErr(e); } finally { setChecking(false); }
-        }}>Проверить все непроверенные</Button>}
+        }}>Проверить новые и изменённые</Button>}
         {can("write") && <Button onClick={() => { setProposal(null); setFormOpen(true); }}>Ввести вручную</Button>}
         {can("write") && <Button type="primary" icon={<PlusOutlined />} onClick={() => setUploadOpen(true)}>Загрузить ЭСФ</Button>}
       </>} />
@@ -72,7 +72,7 @@ export function Invoices() {
           { title: "НДС", dataIndex: "vat_amount", align: "right", render: (v) => fmtMoney(v) },
           { title: "Оплачено", dataIndex: "paid", align: "right", render: (v) => fmtMoney(v) },
           { title: "ЭСФ-статус", dataIndex: "esf_status", render: (s) => meta.esf_statuses?.[s] || s },
-          { title: "Проверка", dataIndex: "verification_status", render: (s) => <StatusTag status={s} /> },
+          { title: "Проверка", dataIndex: "verification_status", render: (s, r: any) => <><StatusTag status={s} />{r.needs_recheck && <Tooltip title={r.recheck_reason}><Tag color="gold">перепроверить</Tag></Tooltip>}</> },
           { title: "Решение", dataIndex: "decision_status", render: (s) => (s ? <Tag color="blue">{meta.decisions?.[s]}</Tag> : "—") },
         ]} />
       <Modal title="Загрузка ЭСФ" open={uploadOpen} onCancel={() => setUploadOpen(false)} footer={null} destroyOnHidden width={640}>
@@ -195,6 +195,9 @@ export function InvoiceCard() {
           {run && <Button icon={<FilePdfOutlined />} onClick={() => download(`/verification-runs/${run.id}/pdf`, undefined, "zaklyuchenie.pdf")}>Заключение PDF</Button>}
           {can("archive") && <ArchiveButton url={`/invoices/${id}/archive`} archived={!!inv.archived_at} onDone={reload} />}
         </>} />
+      {inv.needs_recheck && run && <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+        message="Заключение устарело — нужна повторная проверка"
+        description={`${inv.recheck_reason || "Документы контрагента изменились после проверки"}. Нажмите «Проверить повторно».`} />}
       <Row gutter={16}>
         <Col xs={24} xl={10}>
           <Card size="small" title="Документ">
