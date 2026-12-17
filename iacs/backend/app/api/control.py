@@ -1,4 +1,5 @@
 """Главная панель, поиск, отчёты, импорт, законодательная база и налоговый контроль."""
+import re
 from datetime import date
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -13,7 +14,7 @@ from app.core.db import utcnow
 from app.core.deps import OrgContext, get_current_user, org_reader, org_writer, require_superadmin
 from app.models import (NORM_STATUSES, Contract, Counterparty, ImportBatch, Invoice, LegalNorm, Payment, TaxRate, User,
                         VerificationFinding, VerificationRun)
-from app.services import importers, reports, storage, vat_summary
+from app.services import importers, month_close, reports, storage, vat_summary
 from app.services.extraction import extract, read_table
 from app.services.normalize import to_number
 from app.services.terms import effective_terms
@@ -66,6 +67,17 @@ def dashboard(ctx: OrgContext = Depends(org_reader)):
         "invoices_pending": by_status.get("pending", 0), "awaiting_decision": awaiting_decision,
         "tax_risks": tax_risks, "by_status": by_status, "recent_problems": recent,
     }
+
+
+@router.get("/month-close")
+def month_close_view(month: str | None = None, ctx: OrgContext = Depends(org_reader)):
+    """Чек-лист закрытия месяца (YYYY-MM; по умолчанию — прошлый месяц)."""
+    if month is None:
+        t = date.today().replace(day=1)
+        month = f"{t.year - (t.month == 1)}-{(t.month - 2) % 12 + 1:02d}"
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise HTTPException(400, "Месяц в формате ГГГГ-ММ")
+    return month_close.build(ctx, month)
 
 
 @router.get("/search")

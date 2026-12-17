@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Button, Dropdown, Input, Layout, Menu, Result, Select, Spin, Typography } from "antd";
 import {
+  CarryOutOutlined,
   AuditOutlined, BankOutlined, CheckSquareOutlined, DashboardOutlined, FileDoneOutlined, FileProtectOutlined,
   FileSearchOutlined, FileTextOutlined, ImportOutlined, LogoutOutlined, PercentageOutlined, ProfileOutlined,
   SettingOutlined, SnippetsOutlined, TeamOutlined, UserOutlined, BarChartOutlined, KeyOutlined,
@@ -18,6 +19,7 @@ import PrimaryDocs from "./pages/PrimaryDocs";
 import Payments from "./pages/Payments";
 import Verification from "./pages/Verification";
 import Tax from "./pages/Tax";
+import MonthClose from "./pages/MonthClose";
 import Reports from "./pages/Reports";
 import Imports from "./pages/Imports";
 import Settings from "./pages/Settings";
@@ -37,6 +39,7 @@ const MENU = [
   { key: "/payments", icon: <BankOutlined />, label: "Платежи" },
   { key: "/verification", icon: <CheckSquareOutlined />, label: "Проверка документов" },
   { key: "/tax", icon: <PercentageOutlined />, label: "Налоговый контроль" },
+  { key: "/month-close", icon: <CarryOutOutlined />, label: "Закрытие месяца" },
   { key: "/reports", icon: <BarChartOutlined />, label: "Отчёты" },
   { key: "/imports", icon: <ImportOutlined />, label: "Импорт (Didox, 1С, банк)" },
   { key: "/settings", icon: <SettingOutlined />, label: "Пользователи и настройки" },
@@ -118,6 +121,7 @@ export default function App() {
               <Route path="/payments" element={<Payments />} />
               <Route path="/verification" element={<Verification />} />
               <Route path="/tax" element={<Tax />} />
+              <Route path="/month-close" element={<MonthClose />} />
               <Route path="/reports" element={<Reports />} />
               <Route path="/imports" element={<Imports />} />
               <Route path="/settings" element={<Settings />} />
