@@ -6,6 +6,7 @@ import { api, showErr } from "../api";
 import { ArchiveButton, KV, PageTitle, useLoad } from "../components/common";
 import { CONTRACT_STATUSES, fmtDate, fmtDateTime, fmtMoney, RESOLUTIONS, SeverityTag, StatusTag } from "../utils";
 import { useAuth } from "../auth";
+import ReconciliationAct from "../components/ReconciliationAct";
 
 export const CP_STATUSES: Record<string, [string, string]> = {
   active: ["Действующий", "green"], new: ["Новый (требует проверки)", "blue"], suspicious: ["Подозрительный", "orange"],
@@ -95,6 +96,7 @@ export function CounterpartyCard() {
     <>
       <PageTitle title={<>{c.name} <Tag color={CP_STATUSES[c.status]?.[1]}>{CP_STATUSES[c.status]?.[0]}</Tag>{c.archived_at && <Tag>архив</Tag>}</>}
         extra={<>
+          <ReconciliationAct cid={c.id} />
           {can("write") && <Button icon={<EditOutlined />} onClick={() => setEdit(true)}>Изменить</Button>}
           {can("archive") && <ArchiveButton url={`/counterparties/${id}/archive`} archived={!!c.archived_at} onDone={reload} />}
         </>} />

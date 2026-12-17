@@ -1,4 +1,7 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import or_, select
 
@@ -7,6 +10,7 @@ from app.core import audit
 from app.core.deps import OrgContext, org_reader, org_writer
 from app.models import (AuditLog, Contract, Counterparty, Invoice, Payment, PrimaryDocument, Specification, Supplement,
                         VerificationFinding, VerificationRun)
+from app.services import reconciliation_act as recon
 from app.services.normalize import norm_inn
 from app.services.payments import counterparty_balance
 
@@ -137,3 +141,21 @@ def archive_cp(cid: int, data: ArchiveIn, ctx: OrgContext = Depends(org_writer))
 def restore_cp(cid: int, ctx: OrgContext = Depends(org_writer)):
     c = ctx.get(Counterparty, cid)
     return restore(ctx, c, "counterparty", c.name)
+
+
+@router.get("/{cid}/reconciliation-act")
+def reconciliation_act(cid: int, date_from: date | None = None, date_to: date | None = None, format: str = "json",
+                       ctx: OrgContext = Depends(org_reader)):
+    """Акт сверки взаиморасчётов за период по данным системы; выгрузка в Excel/PDF для отправки контрагенту."""
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(400, "Начало периода позже окончания")
+    c = ctx.get(Counterparty, cid)
+    a = recon.build(ctx, c, date_from, date_to)
+    if format in ("xlsx", "pdf"):
+        name = f"akt_sverki_{c.inn or c.id}_{date_from or ''}_{date_to or ''}.{format}"
+        audit.log(ctx, "export", "counterparty", c.id, c.name, None, details=f"Акт сверки {format.upper()}: {a['title']}")
+        ctx.db.commit()
+        body = recon.to_xlsx(a) if format == "xlsx" else recon.to_pdf(a)
+        mt = "application/pdf" if format == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        return Response(body, media_type=mt, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    return a
