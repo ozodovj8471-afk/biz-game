@@ -395,7 +395,7 @@ def list_specs(contract_id: int | None = None, ctx: OrgContext = Depends(org_rea
     out = []
     for x in ctx.db.scalars(s.order_by(Specification.date.desc().nulls_last())):
         c = ctx.db.get(Contract, x.contract_id)
-        out.append({**to_dict(x), "items": [to_dict(i) for i in x.items], "contract_label": contract_label(c),
+        out.append({**to_dict(x), "items": [to_dict(i) for i in x.items], "contract_label": contract_label(c), "counterparty_name": c.counterparty.name if c.counterparty else None,
                     "contract_currency": c.currency, "warnings": _spec_check(x) + (
                         [f"Валюта спецификации {x.currency} ≠ валюте договора {c.currency}"] if x.currency != c.currency else [])})
     return out

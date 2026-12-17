@@ -100,7 +100,10 @@ def card(cid: int, ctx: OrgContext = Depends(org_reader)):
             errors.append({"invoice_id": r.invoice_id, "run_id": r.id, "severity": f.severity, "title": f.title,
                            "resolution_status": f.resolution_status, "run_at": r.run_at})
     entity_ids = {("counterparty", cid)} | {("contract", x) for x in cids} | {("invoice", i.id) for i in invoices}
-    hist = [to_dict(a) for a in db.scalars(select(AuditLog).where(AuditLog.organization_id == ctx.org_id,
+    from app.models import User
+
+    users = {u.id: u.full_name for u in db.scalars(select(User))}
+    hist = [{**to_dict(a), "user": users.get(a.user_id)} for a in db.scalars(select(AuditLog).where(AuditLog.organization_id == ctx.org_id,
                                                                     AuditLog.entity_type.in_(["counterparty", "contract", "invoice"]))
                                            .order_by(AuditLog.id.desc()).limit(3000))
             if (a.entity_type, a.entity_id) in entity_ids][:300]

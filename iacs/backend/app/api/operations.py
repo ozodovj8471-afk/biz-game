@@ -139,7 +139,8 @@ def list_primary(q: str | None = None, counterparty_id: int | None = None, contr
         s = s.outerjoin(Counterparty, Counterparty.id == PrimaryDocument.counterparty_id).where(
             or_(PrimaryDocument.number.ilike(f"%{q}%"), Counterparty.name.ilike(f"%{q}%"), Counterparty.inn.ilike(f"%{q}%")))
     links = {}
-    for lk in ctx.db.scalars(select(InvoicePrimaryLink)):
+    for lk in ctx.db.scalars(select(InvoicePrimaryLink).join(Invoice, Invoice.id == InvoicePrimaryLink.invoice_id)
+                             .where(Invoice.organization_id == ctx.org_id)):
         links.setdefault(lk.primary_document_id, []).append(lk.invoice_id)
     return [{**to_dict(p, exclude={"text"}), "items": [to_dict(i) for i in p.items],
              "counterparty_name": p.counterparty.name if p.counterparty else None, "invoice_ids": links.get(p.id, [])}
@@ -312,7 +313,8 @@ def get_invoice(iid: int, ctx: OrgContext = Depends(org_reader)):
         "runs": [{"id": r.id, "run_at": r.run_at, "overall_status": r.overall_status, "run_by": users.get(r.run_by), "ai_used": r.ai_used}
                  for r in runs],
         "latest_run": run_payload(db, runs[0], users) if runs else None,
-        "decisions": [{**to_dict(d), "decided_by_name": users.get(d.decided_by), "decision_title": DECISIONS.get(d.decision)} for d in decisions],
+        "decisions": [{**to_dict(d), "decided_by_name": users.get(d.decided_by), "decision_title": DECISIONS.get(d.decision),
+                       "run_status": next((r.overall_status for r in runs if r.id == d.run_id), None)} for d in decisions],
         "contract_candidates": contract_candidates,
     }
 
