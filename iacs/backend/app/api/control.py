@@ -314,6 +314,59 @@ def tax_overview(date_from: date | None = None, date_to: date | None = None, ctx
             "findings": findings}
 
 
+# что в заключении говорит о самой операции (стоит ли её подтверждать подписью), а что — только о налоговых последствиях
+# или о нашей оплате: упрощённый НДС, неподписанность самой ЭСФ, сроки оплаты подписание не блокируют
+SIGN_STAGES = (1, 2, 3, 4)
+SIGN_EXTRA = {"supplier_not_vat_payer", "tax_no_primary"}
+SIGN_READINESS = {
+    "check_first": "Сначала проверить: заключения нет или документы изменились после проверки",
+    "critical": "Критические расхождения: решите, отклонить ЭСФ или запросить исправленную",
+    "issues": "Перед подписанием разобраться с замечаниями",
+    "ready": "Расхождений, мешающих подписанию, проверка не нашла",
+}
+
+
+@router.get("/verification/awaiting-signature")
+def awaiting_signature(ctx: OrgContext = Depends(org_reader)):
+    """Входящие ЭСФ, ожидающие подписи покупателя в Didox, и готовность к подписанию по заключению.
+    Система ничего не подписывает и не отклоняет — она показывает, что проверено и что мешает."""
+    invs = list(ctx.db.scalars(select(Invoice).options(selectinload(Invoice.counterparty), selectinload(Invoice.contract)).where(
+        Invoice.organization_id == ctx.org_id, Invoice.archived_at.is_(None), Invoice.direction == "in",
+        Invoice.esf_status == "unsigned")))
+    runs = vat_summary.latest_runs(ctx, [i.id for i in invs])
+    today = date.today()
+    rows = []
+    for i in invs:
+        run = runs.get(i.id)
+        issues, notes = [], []
+        for f in (run.findings if run else []):
+            if f.stage in SIGN_STAGES or f.code in SIGN_EXTRA:
+                item = {"severity": f.severity, "title": f.title, "action": f.action}
+                if f.severity in ("red", "orange"):
+                    issues.append(item)
+                elif f.severity == "yellow":
+                    notes.append(item)
+        if not run or i.verification_status == "pending" or i.needs_recheck:
+            readiness = "check_first"
+        elif any(x["severity"] == "red" for x in issues):
+            readiness = "critical"
+        elif issues:
+            readiness = "issues"
+        else:
+            readiness = "ready"
+        issues.sort(key=lambda x: x["severity"] != "red")
+        rows.append({"id": i.id, "number": i.number, "date": i.date, "seller_name": i.counterparty.name if i.counterparty else i.seller_name,
+                     "seller_inn": i.seller_inn, "total_amount": i.total_amount, "vat_amount": i.vat_amount,
+                     "days_waiting": (today - i.date).days if i.date else None,
+                     "contract_label": (f"№ {i.contract.number}" + (f" от {i.contract.date:%d.%m.%Y}" if i.contract.date else "")) if i.contract else None,
+                     "verification_status": i.verification_status, "needs_recheck": i.needs_recheck, "recheck_reason": i.recheck_reason,
+                     "readiness": readiness, "readiness_text": SIGN_READINESS[readiness], "issues": issues, "notes": notes})
+    order = {"check_first": 0, "critical": 1, "issues": 2, "ready": 3}
+    rows.sort(key=lambda r: (order[r["readiness"]], -(r["days_waiting"] or 0)))
+    return {"rows": rows, "vat_total": round(sum(r["vat_amount"] or 0 for r in rows), 2),
+            "counts": {k: sum(1 for r in rows if r["readiness"] == k) for k in order}}
+
+
 @router.get("/verification/queue")
 def queue(ctx: OrgContext = Depends(org_reader)):
     """Очередь: ЭСФ без проверки и ЭСФ, ожидающие решения."""

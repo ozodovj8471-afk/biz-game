@@ -198,6 +198,11 @@ export function InvoiceCard() {
       {inv.needs_recheck && run && <Alert type="warning" showIcon style={{ marginBottom: 12 }}
         message="Заключение устарело — нужна повторная проверка"
         description={`${inv.recheck_reason || "Документы контрагента изменились после проверки"}. Нажмите «Проверить повторно».`} />}
+      {inv.direction === "in" && inv.esf_status === "unsigned" && !inv.archived_at && <Alert type="info" showIcon style={{ marginBottom: 12 }}
+        message="ЭСФ ожидает подписи покупателя в Didox"
+        description={<>Пока ЭСФ не подписана, НДС по ней к зачёту не принимается. Сверьте её с этим заключением и подпишите или отклоните в Didox/my.soliq.uz —
+          система сама ЭСФ не подписывает и не отклоняет. После этого загрузите свежий реестр или архив Didox: статус обновится, ЭСФ будет помечена «перепроверить».
+          Все ЭСФ, ожидающие подписи, — <Link to="/verification?tab=sign">в очереди на подпись</Link>.</>} />}
       <Row gutter={16}>
         <Col xs={24} xl={10}>
           <Card size="small" title="Документ">

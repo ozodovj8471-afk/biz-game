@@ -67,7 +67,8 @@ export default function Imports() {
 const STAT_LABELS: Record<string, string> = {
   created: "создано", existing: "уже было", updated: "обновлено", skipped: "пропущено строк", lines_added: "ЭСФ дополнено строками", primary_lines_added: "актов/ТТН дополнено строками",
   primary_created: "актов/ТТН создано", primary_existing: "актов/ТТН уже было", other_skipped: "произвольных документов не загружено",
-  status_skipped: "удалённых/отказанных не загружено",
+  status_skipped: "удалённых/отказанных не загружено", status_updated: "обновлён статус ЭСФ (будут перепроверены)",
+  status_older: "статус не изменён — выгрузка старше данных в системе",
   contracts_created: "договоров создано (статус «Проект» — проверьте и подтвердите)", contracts_existing: "договоров уже было",
 };
 

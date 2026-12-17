@@ -9,7 +9,7 @@ import re
 from sqlalchemy import select
 
 from app.core import audit
-from app.models import Contract, Counterparty, ImportBatch, Invoice, InvoiceItem, OsvBalance, Payment, PrimaryDocument, PrimaryDocumentItem
+from app.models import ESF_STATUSES, Contract, Counterparty, ImportBatch, Invoice, InvoiceItem, OsvBalance, Payment, PrimaryDocument, PrimaryDocumentItem
 from app.services import linking
 from app.services.normalize import digits, money, norm_docnum, norm_inn, to_date, to_number
 from app.services.parsing import didox_json_kind, parse_act_json, parse_esf_json, parse_waybill_json
@@ -65,6 +65,25 @@ ESF_ROLES = [
     ("status", ["статус", "holat", "состояние"]),
     ("id", ["id документа", "id у роуминга", "id в роуминге", "id", "идентификатор"]),
 ]
+
+
+def update_esf_status(ctx, inv, st: str, source: str, stats: dict) -> None:
+    """Статус уже загруженной ЭСФ по свежей выгрузке Didox. Если ЭСФ уже проверялась, заключение помечается
+    «перепроверить»: от статуса зависит вывод о зачёте НДС. Подписанную/отклонённую ЭСФ более ранняя выгрузка
+    (где она ещё «ожидает подписи») назад не откатывает."""
+    old = inv.esf_status
+    if st == "unknown" or st == old:
+        return
+    if old in ("signed", "rejected", "cancelled") and st == "unsigned":
+        stats["status_older"] = stats.get("status_older", 0) + 1
+        return
+    audit.log(ctx, "update", "invoice", inv.id, f"ЭСФ № {inv.number}", {"esf_status": [old, st]},
+              details=f"Статус обновлён по выгрузке Didox ({source})")
+    inv.esf_status = st
+    if inv.verification_status != "pending":
+        inv.needs_recheck = True
+        inv.recheck_reason = f"Статус ЭСФ в Didox изменился: «{ESF_STATUSES.get(old, old)}» → «{ESF_STATUSES.get(st, st)}»"
+    stats["status_updated"] = stats.get("status_updated", 0) + 1
 
 
 def esf_status(s) -> str:
@@ -338,6 +357,8 @@ def import_esf_json(ctx, obj, file_id) -> dict:
                 data["esf_status"] = esf_status(st) if st else "unknown"
                 data["raw"] = d if isinstance(d, dict) else None
                 inv, created = create_invoice_from_parsed(ctx, data, "esf_json", file_id)
+                if not created:
+                    update_esf_status(ctx, inv, data["esf_status"], "JSON", stats)
                 if getattr(inv, "_lines_added", False):
                     stats["lines_added"] = stats.get("lines_added", 0) + 1
                 stats["created" if created else "existing"] += 1
@@ -533,10 +554,8 @@ def import_didox_registry(ctx, rows, file_id) -> dict:
                     skipped.append({"row": idx + 1, "number": num, "type": dtype_raw or "ЭСФ", "reason": f"статус «{status_raw}» — не загружается"})
                     continue
                 inv, created = create_invoice_from_parsed(ctx, data, "didox_excel", file_id)
-                if not created and inv.esf_status != st and st != "unknown":
-                    audit.log(ctx, "update", "invoice", inv.id, f"ЭСФ № {inv.number}", {"esf_status": [inv.esf_status, st]},
-                              details="Статус обновлён по реестру Didox")
-                    inv.esf_status = st
+                if not created:
+                    update_esf_status(ctx, inv, st, "реестр Excel", stats)
                 stats["created" if created else "existing"] += 1
                 ids.append(inv.id)
         except Exception as e:
