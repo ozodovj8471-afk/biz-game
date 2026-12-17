@@ -496,16 +496,26 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
         res["payment_day_of_next_month"] = int(m.group(1))
         ev["payment_day_of_next_month"] = _ev(c, m)
     m, c = None, None
+    pm, pc = None, None  # срок предоплаты: «в течение N дней с момента подписания договора производит предварительную оплату»
     for cl in pay:
-        for mm in re.finditer(r"в течение\s+(\d{1,3})\s*(?:\([^)]*\)\s*)?(банковских|рабочих|календарных)?\s*дн", cl["text"], re.I):
+        for mm in re.finditer(r"в\s+течени[еи]\s+(\d{1,3})\s*(?:\([^)]*\)\s*)?(банковских|рабочих|календарных)?\s*дн", cl["text"], re.I):
             a = max(cl["text"].rfind(". ", 0, mm.start()), cl["text"].rfind("; ", 0, mm.start()))
             b = cl["text"].find(". ", mm.end())
             ctx_s = cl["text"][a + 1: b if b > 0 else len(cl["text"])].lower()  # предложение с найденным сроком
-            if not re.search(r"перв\w+\s+месяц|обеспечени|обеспечительн|возвра|недостающ|залог|депозит", ctx_s):
-                m, c = mm, cl
-                break
+            if re.search(r"перв\w+\s+месяц|обеспечени|обеспечительн|возвра|недостающ|залог|депозит", ctx_s):
+                continue
+            if (re.search(r"с\s+(?:момента|даты)\s+(?:подписания|заключения)|предварительн\w*\s+оплат|предоплат|аванс", ctx_s)
+                    and not re.search(r"оставш|остат|окончательн", ctx_s)):
+                if pm is None:
+                    pm, pc = mm, cl
+                continue
+            m, c = mm, cl
+            break
         if m:
             break
+    if pm:
+        res["prepayment_days"] = int(pm.group(1))
+        ev["prepayment_days"] = _ev(pc, pm)
     m2, c2 = _find(pay, r"не позднее\s+(\d{1,2}|" + "|".join(ORDINAL_DAYS) + r")[-\w]*\s*(?:\([^)]*\)\s*)?числа\s+"
                         r"(?:каждого\s+)?(?:текущего|расч[её]тного|оплачиваемого)\s+месяца")
     if m2:
@@ -522,7 +532,7 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
     elif res.get("payment_day_of_next_month"):
         res["payment_day"], res["payment_day_month"] = res["payment_day_of_next_month"], "next"
         ev["payment_day"] = ev["payment_day_of_next_month"]
-    m, c = _find(clauses, r"(?:предоплат\w*|аванс\w*)[^.]{0,40}?(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:предоплат|аванс)", ("payment",))
+    m, c = _find(clauses, r"(?:предоплат\w*|аванс\w*|предварительн\w*\s+оплат\w*)[^.]{0,40}?(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:предоплат|аванс)", ("payment",))
     if m:
         res["prepayment_percent"] = float(m.group(1) or m.group(2))
         ev["prepayment_percent"] = _ev(c, m)
@@ -589,7 +599,7 @@ def parse_supplement(text: str) -> dict:
     if m:
         res["new_valid_to"] = to_date(m.group(1))
         res["changes"].append({"field": "valid_to", "clause": c["number"], "text": _ev(c, m)["text"]})
-    m, c = _find(clauses, r"(?:оплат\w*|расч[её]т\w*)[^.]{0,80}в течение\s+(\d{1,3})")
+    m, c = _find(clauses, r"(?:оплат\w*|расч[её]т\w*)[^.]{0,80}в\s+течени[еи]\s+(\d{1,3})")
     if m:
         res["new_payment_days"] = int(m.group(1))
         res["new_payment_terms"] = c["text"][:1000]

@@ -124,21 +124,34 @@ def candidate_primary_docs(ctx, inv: Invoice, contract: Contract | None) -> list
     return [d for d in ctx.db.scalars(q) if d.id not in taken]
 
 
+def primary_amount_basis(docs, inv: Invoice, tol: float) -> str | None:
+    """С какой суммой ЭСФ совпадают документы: «с НДС» (итог) или «без НДС» — для документов без выделенного НДС
+    (ТТН из роуминга НДС не содержит). None — не совпадают."""
+    if not docs:
+        return None
+    if abs(sum(d.total_amount or 0 for d in docs) - (inv.total_amount or 0)) <= tol:
+        return "с НДС"
+    if (all(d.vat_amount is None and d.amount_without_vat is not None for d in docs) and inv.amount_without_vat is not None
+            and abs(sum(d.amount_without_vat for d in docs) - inv.amount_without_vat) <= tol):
+        return "без НДС"
+    return None
+
+
 def auto_link_primary(ctx, inv: Invoice, contract: Contract | None, tol: float) -> tuple[list[PrimaryDocument], str | None]:
     """Если связей нет — ищет акт(ы), сумма которых совпадает с ЭСФ. Возвращает (документы, пояснение)."""
     cands = candidate_primary_docs(ctx, inv, contract)
     if not cands:
         return [], None
-    total = inv.total_amount or 0
-    exact = [d for d in cands if abs((d.total_amount or 0) - total) <= tol]
+    exact = [d for d in cands if primary_amount_basis([d], inv, tol)]
     if exact:
         # приоритет — тот же договор, ближайшая дата
         exact.sort(key=lambda d: (0 if contract and d.contract_id == contract.id else 1, abs((d.date - inv.date).days)))
         chosen = [exact[0]]
-        why = "сумма совпадает с ЭСФ"
+        why = ("сумма совпадает с ЭСФ" if primary_amount_basis(chosen, inv, tol) == "с НДС"
+               else "сумма без НДС совпадает с ЭСФ (НДС в документе не выделен)")
     else:
         same_month = [d for d in cands if d.date.year == inv.date.year and d.date.month == inv.date.month]
-        if same_month and abs(sum(d.total_amount or 0 for d in same_month) - total) <= tol:
+        if same_month and primary_amount_basis(same_month, inv, tol):
             chosen, why = same_month, "сумма актов за месяц совпадает с ЭСФ"
         else:
             return [], None

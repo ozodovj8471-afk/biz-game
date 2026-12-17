@@ -255,6 +255,8 @@ def upsert_primary_from_json(ctx, data: dict, file_id, stats: dict) -> PrimaryDo
             stats["primary_existing"] = stats.get("primary_existing", 0) + 1
             return existing
         vals = {k: money(data[k]) for k in ("amount_without_vat", "vat_amount", "total_amount") if data.get(k) is not None}
+        if data["doc_type"] == "waybill" and data.get("vat_amount") is None and not existing.vat_amount:
+            vals["vat_amount"] = None  # НДС в ТТН не выделен
         if data.get("text") and not existing.text:
             vals["text"] = data["text"]
         if data.get("external_id") and not existing.external_id:
@@ -280,7 +282,8 @@ def upsert_primary_from_json(ctx, data: dict, file_id, stats: dict) -> PrimaryDo
         desc.append(f"ID в роуминге: {data['external_id']}")
     p = PrimaryDocument(organization_id=ctx.org_id, counterparty_id=cp_id, contract_id=contract.id if contract else None,
                         doc_type=data["doc_type"], direction=direction, number=data["number"][:100], date=data["date"],
-                        amount_without_vat=money(data["amount_without_vat"]), vat_amount=money(data["vat_amount"]),
+                        amount_without_vat=money(data["amount_without_vat"]),
+                        vat_amount=money(data["vat_amount"]) if data["vat_amount"] is not None else None,
                         total_amount=money(data["total_amount"]), signed=True, description="; ".join(desc), text=data.get("text"),
                         external_id=str(data["external_id"]) if data.get("external_id") else None, file_id=file_id, created_by=ctx.user.id)
     # статус подписи в JSON не передаётся: считается подписанным, как документ, выгруженный из архива подписанных; статус уточняется реестром
@@ -417,9 +420,11 @@ def _registry_primary(ctx, kind, data, direction, cp, file_id, stats) -> Primary
                     + (f" от {data['contract_date']:%d.%m.%Y}" if data["contract_date"] else "") + " — в базе не найден, свяжите вручную")
     if data.get("external_id"):
         desc.append(f"ID в роуминге: {data['external_id']}")
+    # ТТН в роуминге НДС не содержит: нулевой НДС в реестре означает «не выделен», а не «без НДС»
+    vat = None if doc_type == "waybill" and not data["vat_amount"] else money(data["vat_amount"])
     p = PrimaryDocument(organization_id=ctx.org_id, counterparty_id=cp_id, contract_id=contract.id if contract else None,
                         doc_type=doc_type, direction=direction, number=data["number"][:100], date=data["date"],
-                        amount_without_vat=money(data["amount_without_vat"]), vat_amount=money(data["vat_amount"]),
+                        amount_without_vat=money(data["amount_without_vat"]), vat_amount=vat,
                         total_amount=money(data["total_amount"]), signed=signed, description="; ".join(desc),
                         external_id=(data.get("external_id") or None), file_id=file_id, created_by=ctx.user.id)
     ctx.db.add(p)

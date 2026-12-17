@@ -7,7 +7,7 @@ from app.services.norms import NormBook
 from app.services.terms import contract_label
 
 CONTRACT_FIELDS = ("direction", "number", "date", "subject", "subject_type", "amount", "currency", "amount_type", "vat_included",
-                   "vat_rate", "valid_from", "valid_to", "auto_prolongation", "payment_terms", "payment_days", "prepayment_percent",
+                   "vat_rate", "valid_from", "valid_to", "auto_prolongation", "payment_terms", "payment_days", "prepayment_percent", "prepayment_days",
                    "monthly_amount", "payment_day", "payment_day_month",
                    "delivery_terms", "acceptance_terms", "liability_terms", "special_terms", "termination_terms",
                    "required_documents")

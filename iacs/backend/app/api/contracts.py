@@ -43,6 +43,7 @@ class ContractIn(BaseModel):
     payment_day: int | None = None
     payment_day_month: str | None = None
     prepayment_percent: float | None = None
+    prepayment_days: int | None = None
     delivery_terms: str | None = None
     acceptance_terms: str | None = None
     liability_terms: str | None = None

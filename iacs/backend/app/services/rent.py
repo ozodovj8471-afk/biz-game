@@ -94,3 +94,42 @@ def contract_invoices(db, c, direction: str | None = None, exclude_id: int | Non
     num = norm_docnum(c.number)
     return [i for i in db.scalars(q.order_by(Invoice.date))
             if i.id != exclude_id and i.date and (i.contract_id == c.id or norm_docnum(i.contract_number) == num)]
+
+
+MONTH_STEMS = [("январ", "yanvar"), ("феврал", "fevral"), ("март", "mart"), ("апрел", "aprel"), ("мая", "май", "may"),
+               ("июн", "iyun"), ("июл", "iyul"), ("август", "avgust"), ("сентябр", "sentyabr"), ("октябр", "oktyabr"),
+               ("ноябр", "noyabr"), ("декабр", "dekabr")]
+
+
+def item_periods(names) -> tuple[set, set]:
+    """Периоды, названные в строках ЭСФ («за октябрь 2026», «01.10.2026–31.10.2026»), и названия строк без периода."""
+    periods, bases = set(), set()
+    for n in names:
+        t = (n or "").lower()
+        for i, stems in enumerate(MONTH_STEMS, 1):
+            if any(re.search(r"(?<![а-яa-z])" + st, t) for st in stems):
+                periods.add(i)
+        for m in re.finditer(r"\b\d{1,2}[./](\d{1,2})[./]\d{2,4}\b", t):
+            if 1 <= int(m.group(1)) <= 12:
+                periods.add(int(m.group(1)))
+        b = re.sub(r"\d+([./-]\d+)*", " ", t)
+        for stems in MONTH_STEMS:
+            for st in stems:
+                b = re.sub(r"(?<![а-яa-z])" + st + r"[а-яa-z]*", " ", b)
+        b = re.sub(r"\W+", " ", b).strip()
+        if b:
+            bases.add(b)
+    return periods, bases
+
+
+def same_period_charge(a, b) -> bool:
+    """Может ли ЭСФ b с той же суммой быть повторным выставлением a (дублем), а не платой за другой период."""
+    pa, ba = item_periods(it.name for it in a.items)
+    pb, bb = item_periods(it.name for it in b.items)
+    if ba and bb and ba != bb:
+        return False  # разные услуги/товары
+    if pa and pb:
+        return bool(pa & pb)  # один и тот же месяц в строках — похоже на повторное выставление
+    if not a.date or not b.date or (a.date.year, a.date.month) == (b.date.year, b.date.month):
+        return True
+    return abs((a.date - b.date).days) < 20

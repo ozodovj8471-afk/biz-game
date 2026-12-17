@@ -99,9 +99,10 @@ export function ContractForm({ open, initial, onClose, onSaved }: { open: boolea
           <Col span={6}><Form.Item name="valid_to" label="Действует до"><DatePicker format="DD.MM.YYYY" style={{ width: "100%" }} /></Form.Item></Col>
           <Col span={6}><Form.Item name="auto_prolongation" valuePropName="checked" label=" "><Checkbox>Автопролонгация</Checkbox></Form.Item></Col>
           <Col span={6}><Form.Item name="status" label="Статус"><Select options={[{ value: "active", label: "Действует" }, { value: "draft", label: "Проект" }, { value: "terminated", label: "Расторгнут" }]} /></Form.Item></Col>
-          <Col span={18}><Form.Item name="payment_terms" label="Порядок оплаты"><Input.TextArea rows={2} /></Form.Item></Col>
+          <Col span={15}><Form.Item name="payment_terms" label="Порядок оплаты"><Input.TextArea rows={2} /></Form.Item></Col>
           <Col span={3}><Form.Item name="payment_days" label="Срок оплаты, дн."><InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
           <Col span={3}><Form.Item name="prepayment_percent" label="Предоплата, %"><InputNumber style={{ width: "100%" }} min={0} max={100} /></Form.Item></Col>
+          <Col span={3}><Form.Item name="prepayment_days" label="Предоплата, дн." tooltip="Срок предоплаты в днях от даты договора"><InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
           <Col span={8}><Form.Item name="monthly_amount" label="Плата в месяц (аренда, абонентская плата)" tooltip="С НДС или без — как отмечено «Сумма включает НДС»">
             <InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
           <Col span={4}><Form.Item name="payment_day" label="Оплата до числа"><InputNumber style={{ width: "100%" }} min={1} max={31} /></Form.Item></Col>
@@ -209,7 +210,7 @@ export function ContractCard() {
           ["Контрагент", data.counterparty ? <Link to={`/counterparties/${data.counterparty.id}`}>{data.counterparty.name} (ИНН {data.counterparty.inn})</Link> : "—"],
           ["Направление", DIRECTIONS[c.direction]], ["Предмет", t.subject.value], ["Лимит / сумма", limitTxt],
           ["Срок действия", <>{fmtDate(t.valid_to.value)} {c.auto_prolongation && <Tag>автопролонгация</Tag>}</>],
-          ["Оплата", <>{t.payment_terms.value || "—"} {t.payment_days.value ? <Tag>{t.payment_days.value} дн.</Tag> : null}</>],
+          ["Оплата", <>{t.payment_terms.value || "—"} {t.payment_days.value ? <Tag>{t.payment_days.value} дн.</Tag> : null}{c.prepayment_percent ? <Tag color="blue">предоплата {c.prepayment_percent}%{c.prepayment_days != null ? ` за ${c.prepayment_days} дн. от даты договора` : ""}</Tag> : null}</>],
           ...(t.monthly_amount?.value ? [["Плата в месяц", <>{fmtMoney(t.monthly_amount.value, c.currency)} {c.vat_included ? "с НДС" : "без НДС"}
             {c.payment_day ? <Tag>до {c.payment_day} числа {c.payment_day_month === "current" ? "текущего" : "следующего"} месяца</Tag> : null}</>] as [string, any]] : []),
         ]} />

@@ -52,6 +52,7 @@ class Contract(Base, OrgMixin, TimestampMixin, ArchiveMixin):
     payment_day: Mapped[int | None] = mapped_column(Integer)
     payment_day_month: Mapped[str | None] = mapped_column(String(10))  # current | next
     prepayment_percent: Mapped[float | None] = mapped_column(Money)
+    prepayment_days: Mapped[int | None] = mapped_column()  # срок предоплаты, дн. от даты договора
     delivery_terms: Mapped[str | None] = mapped_column(Text)
     acceptance_terms: Mapped[str | None] = mapped_column(Text)
     liability_terms: Mapped[str | None] = mapped_column(Text)

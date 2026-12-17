@@ -225,7 +225,7 @@ def _contradictions(clauses, contract) -> list[dict]:
     days = []
     for c in clauses:
         if c["category"] == "payment":
-            for m in re.finditer(r"оплат\w*[^.]{0,60}?в течение\s+(\d{1,3})", c["text"], re.I):
+            for m in re.finditer(r"оплат\w*[^.]{0,60}?в\s+течени[еи]\s+(\d{1,3})", c["text"], re.I):
                 days.append((c["number"] or "?", int(m.group(1))))
     if len({d for _, d in days}) > 1:
         out.append(_f("yellow", "contradiction_payment", "Разные сроки оплаты в разных пунктах",

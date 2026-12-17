@@ -81,6 +81,19 @@ class Checker:
     def ok(self, stage, text):
         self.passed[stage].append(text)
 
+    def extend_finding(self, codes, risk: str, norms=()) -> bool:
+        """Налоговое последствие уже найденного замечания дописывается в него, а не выводится вторым замечанием."""
+        f = next((x for x in self.findings if x["code"] in codes), None)
+        if f is None:
+            return False
+        f["risk"] = f"{f['risk']} {risk}".strip() if f.get("risk") else risk
+        refs = f.get("legal_refs") or []
+        for r in self.book.refs(*norms) if norms else []:
+            if r not in refs:
+                refs.append(r)
+        f["legal_refs"] = refs or None
+        return True
+
     def cdoc(self):
         return ("contract", self.contract.id, contract_label(self.contract)) if self.contract else None
 
@@ -437,7 +450,11 @@ class Checker:
                          action="Получить доп. соглашение об увеличении суммы договора или уточнить отнесение ЭСФ.")
             else:
                 pct = total_used / limit * 100 if limit else 0
-                if pct >= 90:
+                if abs(remaining) <= self.tol:
+                    self.add(3, "info", "limit_used_fully", "Сумма договора выбрана полностью",
+                             f"Выставлено {fmt(total_used)} из {fmt(limit)}: договор исполнен на всю сумму. Следующие ЭСФ по этому "
+                             "договору потребуют доп. соглашения об увеличении суммы.", doc=self.cdoc(), clause=self.term_src("amount"))
+                elif pct >= 90:
                     self.add(3, "yellow", "limit_near", "Сумма договора почти исчерпана",
                              f"Использовано {fmt(total_used)} из {fmt(limit)} ({pct:.0f}%), остаток {fmt(remaining)}.",
                              doc=self.cdoc(), clause=self.term_src("amount"), action="Запланировать доп. соглашение.")
@@ -551,6 +568,12 @@ class Checker:
                                                          Invoice.date >= inv.date - timedelta(days=31),
                                                          Invoice.date <= inv.date + timedelta(days=31)))
                     if abs((d.total_amount or 0) - inv.total_amount) <= self.tol and d not in same]
+
+            # ежемесячная плата (аренда, подписка, обслуживание): ЭСФ за разные периоды — не дубль
+            regular = [d for d in near if d.date and not rent.same_period_charge(inv, d)]
+            if regular:
+                self.ok(3, "Та же сумма у этого поставщика за другой период — регулярное начисление, не дубль")
+            near = [d for d in near if d not in regular]
             for d in near[:3]:
                 self.add(3, "yellow", "possible_duplicate", "Возможный дубль операции",
                          f"{inv_label(d)} от того же поставщика на ту же сумму {fmt(d.total_amount)} в пределах 31 дня.",
@@ -669,7 +692,10 @@ class Checker:
             self.add(4, "info", "auto_linked", "Первичные документы связаны автоматически",
                      f"{', '.join(doc_label(d) for d in docs)} — {auto_why}. Связь можно изменить в карточке ЭСФ.")
         total = money(sum(d.total_amount or 0 for d in docs))
-        if abs(total - (inv.total_amount or 0)) > self.tol:
+        basis = linking.primary_amount_basis(docs, inv, self.tol)
+        if basis == "без НДС":
+            self.ok(4, f"Сумма первичных документов без НДС совпадает с ЭСФ ({fmt(inv.amount_without_vat)}); НДС в документах не выделен")
+        elif basis is None:
             self.add(4, "red", "primary_amount_mismatch", "Сумма первичных документов не совпадает с ЭСФ",
                      f"Сумма связанных документов {fmt(total)} ({', '.join(doc_label(d) for d in docs)}) ≠ сумме ЭСФ {fmt(inv.total_amount)}; "
                      f"разница {fmt(abs(total - (inv.total_amount or 0)))}.",
@@ -783,11 +809,24 @@ class Checker:
             if self.today > rent_due:
                 ev = ((self.contract.extracted or {}).get("evidence") or {}).get("payment_day") or {}
                 src = contract_label(self.contract) + (f", п. {ev['clause']}" if ev.get("clause") else "")
-                self.add(5, "yellow", "payment_overdue", "Просрочена оплата",
-                         f"Плата за «{rent.month_title(inv.date.year, inv.date.month)}» вносится не позднее "
-                         f"{self.contract.payment_day} числа {when} месяца ({src}) — до {rent_due:%d.%m.%Y}; "
-                         f"неоплаченный остаток {fmt(remaining)}.", doc=self.cdoc(), clause=src,
-                         risk="Риск неустойки за просрочку оплаты.", action="Запланировать оплату.", norms=("LAW_CONTRACT_BASE",))
+                self._overdue(f"Плата за «{rent.month_title(inv.date.year, inv.date.month)}» вносится не позднее "
+                              f"{self.contract.payment_day} числа {when} месяца ({src}) — до {rent_due:%d.%m.%Y}; "
+                              f"неоплаченный остаток {fmt(remaining)}.", src)
+        elif self.contract and remaining > self.tol and (self.contract.prepayment_percent or 0) >= 100:
+            c = self.contract
+            ev = ((c.extracted or {}).get("evidence") or {})
+            ev = ev.get("prepayment_days") or ev.get("prepayment_percent") or {}
+            src = contract_label(c) + (f", п. {ev['clause']}" if ev.get("clause") else "")
+            if c.prepayment_days is not None and c.date:
+                due = c.date + timedelta(days=int(c.prepayment_days))
+                self.context["payment"]["due_date"] = due.isoformat()
+                if self.today > due:
+                    self._overdue(f"Договором предусмотрена предоплата 100% в течение {c.prepayment_days} дн. с даты договора "
+                                  f"({src}) — до {due:%d.%m.%Y}; неоплаченный остаток {fmt(remaining)}.", src)
+            else:
+                self.add(5, "info", "prepayment_term_unknown", "Предоплата 100%: срок не распознан",
+                         f"Договором предусмотрена предоплата 100% ({src}), срок предоплаты в карточке договора не указан.",
+                         doc=self.cdoc(), action="Указать срок предоплаты в карточке договора.")
         elif self.contract and remaining > self.tol:
             days = value(self.terms, "payment_days")
             if days is not None:
@@ -796,12 +835,20 @@ class Checker:
                     due = base_date + timedelta(days=int(days) + (int(days) // 5) * 2)  # банковские дни ≈ с выходными
                     self.context["payment"]["due_date"] = due.isoformat()
                     if self.today > due:
-                        self.add(5, "yellow", "payment_overdue", "Просрочена оплата",
-                                 f"Срок оплаты по договору — {days} дн. ({self.term_src('payment_days')}); ориентировочная дата "
-                                 f"оплаты {due:%d.%m.%Y}; неоплаченный остаток {fmt(remaining)}.",
-                                 doc=self.cdoc(), clause=self.term_src("payment_days"),
-                                 risk="Риск неустойки за просрочку оплаты.", action="Запланировать оплату.",
-                                 norms=("LAW_CONTRACT_BASE",))
+                        self._overdue(f"Срок оплаты по договору — {days} дн. ({self.term_src('payment_days')}); ориентировочная "
+                                      f"дата оплаты {due:%d.%m.%Y}; неоплаченный остаток {fmt(remaining)}.", self.term_src("payment_days"))
+
+    def _overdue(self, text: str, clause):
+        """Просрочка оплаты. Если в организации нет ни одного платежа (выписка банка не загружена), это не вывод, а напоминание."""
+        no_bank = not self.db.scalar(select(func.count(Payment.id)).where(Payment.organization_id == self.ctx.org_id,
+                                                                          Payment.archived_at.is_(None)))
+        if no_bank:
+            self.add(5, "info", "payment_overdue", "Срок оплаты прошёл — оплата не проверена",
+                     text + " Банковская выписка в базу не загружена, поэтому оплата не проверялась.",
+                     doc=self.cdoc(), clause=clause, action="Загрузить банковскую выписку и повторить проверку.")
+            return
+        self.add(5, "yellow", "payment_overdue", "Просрочена оплата", text, doc=self.cdoc(), clause=clause,
+                 risk="Риск неустойки за просрочку оплаты.", action="Запланировать оплату.", norms=("LAW_CONTRACT_BASE",))
 
     # ---------------------------------------------------------------- 7. Налоги
     def stage7_tax(self):
@@ -829,10 +876,13 @@ class Checker:
                      action="Не отражать; если отражён — сторнировать.", norms=("NK_ESF",))
             blockers.append("ЭСФ отклонена")
         elif inv.esf_status == "unsigned":
-            self.add(7, "red", "esf_unsigned", "ЭСФ не подписана — НДС к зачёту не принимается",
-                     "Входящая ЭСФ не подписана (не подтверждена) в системе электронных счетов-фактур.",
+            # входящая ЭСФ «ожидает подписи» — решение за бухгалтером (подписать или отклонить), это не нарушение
+            self.add(7, "orange", "esf_unsigned", "ЭСФ ожидает подписи покупателя — НДС пока не к зачёту",
+                     "Входящая ЭСФ не подписана (не подтверждена) в системе электронных счетов-фактур. "
+                     "Пока ЭСФ не подписана, НДС по ней к зачёту не принимается.",
                      risk="Зачёт НДС по неподписанной ЭСФ — риск доначисления НДС.",
-                     action="Подписать ЭСФ в Didox/my.soliq.uz или запросить у поставщика повторную отправку.",
+                     action="Сверить ЭСФ с договором и первичными документами по этому заключению и подписать "
+                            "или отклонить в Didox/my.soliq.uz. Система сама ЭСФ не подписывает и не отклоняет.",
                      norms=("NK_266", "NK_ESF"))
             blockers.append("ЭСФ не подписана")
         elif inv.esf_status == "unknown":
@@ -854,13 +904,21 @@ class Checker:
             blockers.append("поставщик не плательщик НДС")
         if vat == 0:
             tax["notes"].append("ЭСФ без НДС — НДС к зачёту отсутствует")
-        if not self.primary_docs:
+        tax_primary_risk = "Налог: риск непризнания расходов при налогообложении прибыли и отказа в зачёте НДС."
+        if not self.primary_docs and self.extend_finding({"missing_act_services", "missing_act_works", "missing_waybill",
+                                                          "missing_acceptance_act"}, tax_primary_risk,
+                                                         ("NK_EXPENSE_RECOGNITION", "LAW_ACCOUNTING_PRIMARY")):
+            blockers.append("нет первичного документа в базе")
+        elif not self.primary_docs:
             self.add(7, "orange", "tax_no_primary", "Расходы документально не подтверждены в базе",
                      "Первичный документ (акт/накладная) по операции не найден в базе.",
                      risk="Риск непризнания расходов при налогообложении прибыли и отказа в зачёте НДС.",
                      action="Загрузить первичный документ.", norms=("NK_EXPENSE_RECOGNITION", "LAW_ACCOUNTING_PRIMARY"))
             blockers.append("нет первичного документа в базе")
-        if not self.contract:
+        if not self.contract and self.extend_finding({"contract_not_found", "contract_ambiguous"},
+                                                     "Налог: риск оспаривания обоснованности расходов.", ("NK_EXPENSE_RECOGNITION",)):
+            pass
+        elif not self.contract:
             self.add(7, "yellow", "tax_no_contract", "Обоснованность расходов не подтверждена договором",
                      "Договор по операции не найден в базе.", risk="Риск оспаривания обоснованности расходов.",
                      action="Загрузить договор.", norms=("NK_EXPENSE_RECOGNITION",))
