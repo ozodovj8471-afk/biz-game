@@ -39,7 +39,7 @@ export default function ReconciliationAct({ cid }: { cid: number }) {
         </Typography.Paragraph>
         <Table size="small" loading={loading} pagination={false} dataSource={rows} scroll={{ y: 420 }}
           columns={[
-            { title: "Дата", dataIndex: "date", width: 100, render: fmtDate },
+            { title: "Дата", dataIndex: "date", width: 100, render: (v: string) => (v ? fmtDate(v) : "") },
             { title: "Документ", dataIndex: "document", render: (v, r: any) => (r.bold ? <b>{v}</b> : v) },
             { title: "Дебет", dataIndex: "debit", align: "right", width: 150, render: money },
             { title: "Кредит", dataIndex: "credit", align: "right", width: 150, render: money },

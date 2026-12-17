@@ -49,6 +49,22 @@ def build(ctx, month: str) -> dict:
             "" if last_day > d2 else "Последняя выгрузка сделана до конца месяца — ЭСФ, выписанные позже, в систему не попали. "
                                         "Загрузите свежий реестр Didox.", "/imports")
 
+    if not valid:  # ЭСФ за месяц нет — пункты по ЭСФ не «готово», а «сведения», чтобы пустой месяц не выглядел закрытым
+        for key, title in (("verified", "Все входящие ЭСФ месяца проверены"), ("unsigned", "Входящие ЭСФ подписаны в Didox"),
+                           ("contracts", "Договоры по всем ЭСФ найдены"), ("primary", "Акты и накладные по ЭСФ в базе"),
+                           ("decisions", "Решения по проверенным ЭСФ приняты")):
+            add(key, title, "info", "входящих ЭСФ за месяц в системе нет")
+        if items[0]["state"] == "done":
+            items[0].update(state="warn", detail="За месяц нет ни одной входящей ЭСФ. Если они были — загрузите выгрузку Didox за этот месяц.")
+    else:
+        _invoice_items(db, valid, add)
+    _rest(ctx, db, oid, d1, d2, month, add)
+    counted = [x for x in items if x["state"] != "info"]
+    return {"month": month, "date_from": d1, "date_to": d2, "items": items,
+            "done": sum(1 for x in counted if x["state"] == "done"), "total": len(counted)}
+
+
+def _invoice_items(db, valid, add):
     # 2. проверка
     unchecked = [i for i in valid if i.verification_status == "pending" or i.needs_recheck]
     add("verified", "Все входящие ЭСФ месяца проверены", "done" if not unchecked else "todo",
@@ -81,6 +97,9 @@ def build(ctx, month: str) -> dict:
         f"без решения бухгалтера: {len(no_decision)}",
         "Откройте ЭСФ из очереди, изучите заключение и зафиксируйте решение." if no_decision else "", "/verification")
 
+
+def _rest(ctx, db, oid, d1, d2, month, add):
+
     # 7–8. банк
     pays = list(db.scalars(select(Payment).where(Payment.organization_id == oid, Payment.archived_at.is_(None),
                                                  Payment.date >= d1, Payment.date <= d2)))
@@ -110,6 +129,3 @@ def build(ctx, month: str) -> dict:
         f"может быть принят к зачёту {_fmt(v['allowed'])}; не к зачёту {_fmt(v['blocked'])}; не проверено {_fmt(v['not_checked'])}",
         "Причины и список ЭСФ — в разделе «Налоговый контроль» за этот месяц. Решение о зачёте принимает бухгалтер.", "/tax")
 
-    counted = [x for x in items if x["state"] != "info"]
-    return {"month": month, "date_from": d1, "date_to": d2, "items": items,
-            "done": sum(1 for x in counted if x["state"] == "done"), "total": len(counted)}

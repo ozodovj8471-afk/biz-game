@@ -50,23 +50,23 @@ export default function Tax() {
               <Col span={10}><Card size="small" title="Что мешает зачёту НДС">
                 <Table<any> rowKey="reason" size="small" pagination={false} dataSource={t.reasons || []} locale={{ emptyText: "Препятствий не найдено" }}
                   columns={[{ title: "Причина", dataIndex: "reason" }, { title: "ЭСФ", dataIndex: "count", width: 60 },
-                    { title: "НДС", dataIndex: "vat", align: "right", render: fmtMoney }]} />
+                    { title: "НДС", dataIndex: "vat", align: "right", render: (v: number) => fmtMoney(v) }]} />
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>У одной ЭСФ может быть несколько причин — её НДС входит в каждую строку.</Typography.Text>
               </Card></Col>
               <Col span={14}><Card size="small" title="По месяцам (дата ЭСФ)">
                 <Table<any> rowKey="month" size="small" pagination={false} dataSource={d.months || []}
                   columns={[{ title: "Месяц", dataIndex: "month" }, { title: "ЭСФ", dataIndex: "count", width: 60 },
-                    { title: "НДС по ЭСФ", dataIndex: "vat", align: "right", render: fmtMoney },
+                    { title: "НДС по ЭСФ", dataIndex: "vat", align: "right", render: (v: number) => fmtMoney(v) },
                     { title: "К зачёту", dataIndex: "allowed", align: "right", render: (v) => <span style={{ color: "#389e0d" }}>{fmtMoney(v)}</span> },
                     { title: "Не к зачёту", dataIndex: "blocked", align: "right", render: (v) => <span style={{ color: "#cf1322" }}>{fmtMoney(v)}</span> },
-                    { title: "Не проверено", dataIndex: "not_checked", align: "right", render: fmtMoney }]} />
+                    { title: "Не проверено", dataIndex: "not_checked", align: "right", render: (v: number) => fmtMoney(v) }]} />
               </Card></Col>
             </Row>
             <Card size="small" title="ЭСФ, НДС по которым не к зачёту или не проверен" style={{ marginBottom: 16 }}>
               <Table<any> rowKey="invoice_id" size="small" dataSource={d.invoices || []} pagination={{ pageSize: 20 }}
                 columns={[{ title: "ЭСФ", render: (_, r) => <Link to={`/invoices/${r.invoice_id}`}>№ {r.number} от {fmtDate(r.date)}</Link> },
                   { title: "Поставщик", render: (_, r) => <>{r.seller_name}<div style={{ fontSize: 12, color: "#888" }}>ИНН {r.seller_inn}</div></> },
-                  { title: "НДС", dataIndex: "vat", align: "right", render: fmtMoney },
+                  { title: "НДС", dataIndex: "vat", align: "right", render: (v: number) => fmtMoney(v) },
                   { title: "Причины", render: (_, r) => <>{r.reasons.map((x: string) => <Tag key={x}>{x}</Tag>)}{r.needs_recheck && <Tag color="gold">перепроверить</Tag>}</> }]} />
             </Card>
             <Typography.Title level={5}>Замечания налогового этапа</Typography.Title>

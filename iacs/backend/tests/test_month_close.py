@@ -30,5 +30,8 @@ def test_month_close_checklist(org):
     # октябрь отдельно: одна ЭСФ, ноябрьские не попадают
     st = {x["key"]: x for x in api.get("/month-close", params={"month": "2026-10"})["items"]}
     assert "входящих 1" in st["esf_import"]["value"] and st["bank"]["state"] == "todo"
+    # пустой месяц не выглядит закрытым
+    st = {x["key"]: x for x in api.get("/month-close", params={"month": "2026-09"})["items"]}
+    assert st["esf_import"]["state"] == "warn" and st["verified"]["state"] == "info" and st["unsigned"]["state"] == "info"
     api.get("/month-close", params={"month": "2026-13"}, expect=400)
     assert api.get("/month-close")["month"]  # по умолчанию — прошлый месяц
