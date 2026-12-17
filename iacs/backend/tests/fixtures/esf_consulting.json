@@ -1,0 +1,17 @@
+{
+  "FacturaId": "6650a1b2c3d4e5f60718293a",
+  "FacturaType": 0,
+  "FacturaDoc": {"FacturaNo": "АК-0412", "FacturaDate": "2026-04-30"},
+  "ContractDoc": {"ContractNo": "15/К-2026", "ContractDate": "2026-01-10"},
+  "SellerTin": "301234567",
+  "BuyerTin": "305555555",
+  "Seller": {"Name": "ООО «Альфа Консалт»", "Account": "20208000900123456001", "BankId": "00450", "Address": "г. Ташкент", "VatRegCode": "326010012345"},
+  "Buyer": {"Name": "ООО «Бета Трейд»", "Account": "20208000400765432001", "BankId": "00873"},
+  "ProductList": {
+    "Products": [
+      {"OrdNo": 1, "CatalogCode": "10305001001000000", "Name": "Консультационные услуги по вопросам налогообложения и бухгалтерского учёта за апрель 2026",
+       "MeasureId": "услуга", "Count": 1, "Summa": 44642857.14, "DeliverySum": 44642857.14, "VatRate": 12, "VatSum": 5357142.86,
+       "DeliverySumWithVat": 50000000.00, "WithoutVat": false}
+    ]
+  }
+}

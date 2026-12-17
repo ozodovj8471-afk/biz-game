@@ -1,0 +1,11 @@
+body { margin: 0; background: #f4f6f9; }
+.page-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.page-title h2 { margin: 0; font-size: 20px; }
+.clause-text { white-space: pre-wrap; font-size: 13px; }
+.diff-del { background: #ffd6d6; text-decoration: line-through; }
+.diff-ins { background: #d3f5d3; }
+.conclusion { white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
+.stat-card .ant-statistic-title { min-height: 40px; }
+.clickable { cursor: pointer; }
+.ant-table-row.row-red td { background: #fff1f0 !important; }
+.ant-table-row.row-orange td { background: #fff7e6 !important; }
