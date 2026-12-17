@@ -9,6 +9,8 @@
 
 ## Запуск на сервере (Docker)
 
+Пошаговая инструкция для офиса (Windows, Docker Desktop, доступ по сети, резервные копии): [docs/ЗАПУСК.md](docs/ЗАПУСК.md).
+
 ```bash
 cp .env.example .env    # задайте DB_PASSWORD и IACS_BOOTSTRAP_ADMIN_PASSWORD
 docker compose up -d --build
