@@ -22,7 +22,7 @@ def analyze_text(ctx, text: str, filename: str, kind: str | None, data=None) -> 
     own = ctx.org.inn
     out: dict = {"doc_type": kind}
     if kind == "contract":
-        p = parsing.parse_contract(text, own)
+        p = parsing.parse_contract(text, own, ctx.org.name)
         p.pop("clauses", None)
         out["fields"] = p
         inn = p.get("counterparty_inn")

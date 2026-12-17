@@ -83,7 +83,7 @@ def _load_text(ctx, c: Contract):
             ctx.db.add(ContractClause(contract_id=c.id, position=i, number=cl["number"], title=cl.get("title"),
                                       text=cl["text"][:20000], category=cl["category"]))
         # ссылки «условие → пункт договора» сервер определяет сам по тексту (используются в заключениях)
-        c.extracted = {**(c.extracted or {}), "evidence": parsing.parse_contract(c.text, ctx.org.inn).get("evidence", {})}
+        c.extracted = {**(c.extracted or {}), "evidence": parsing.parse_contract(c.text, ctx.org.inn, ctx.org.name).get("evidence", {})}
 
 
 @router.get("/contracts")

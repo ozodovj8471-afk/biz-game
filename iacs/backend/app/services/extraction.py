@@ -27,7 +27,7 @@ def _pdf(data: bytes) -> ExtractionResult:
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
             for page in pdf.pages:
-                parts.append(page.extract_text() or "")
+                parts.append(page.extract_text(x_tolerance=1.5) or "")  # 1.5: не склеивать слова в тексте по ширине
     except Exception as e:  # повреждённый PDF
         return ExtractionResult("", "none", f"Не удалось прочитать PDF: {e}")
     text = "\n".join(parts).strip()

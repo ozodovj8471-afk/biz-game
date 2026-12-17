@@ -16,18 +16,31 @@ CUR_RX = r"(сум|сўм|so'm|uzs|долл|usd|\$|евро|eur|€|руб|rub)"
 CLAUSE_CATEGORIES = [
     ("subject", ["предмет", "predmet", "shartnoma predmeti"]),
     ("price", ["цена", "стоимость", "сумма договора", "summa", "narx"]),
-    ("payment", ["оплат", "расчет", "расчёт", "to'lov", "платеж", "платёж"]),
+    ("payment", ["оплат", "оплач", "расчет", "расчёт", "to'lov", "платеж", "платёж"]),
     ("delivery", ["поставк", "отгрузк", "доставк", "yetkazib"]),
-    ("acceptance", ["приемк", "приёмк", "сдачи", "приема", "приёма", "акт", "qabul"]),
+    ("acceptance", ["при[её]мк", "сдачи", "при[её]ма", r"\bакт(?:а|ом|у|ы|е|ов|ами|ах)?\b", "qabul"]),
     ("obligations", ["обязанност", "права и обязанност", "majburiyat"]),
-    ("liability", ["ответственност", "штраф", "неустойк", "пен", "javobgarlik"]),
+    ("liability", ["ответственност", "штраф", "неустойк", r"\bпен[иеюя]", "javobgarlik"]),
     ("force_majeure", ["форс", "непреодолим"]),
     ("disputes", ["спор", "арбитраж", "низо"]),
     ("term", ["срок действия", "действия договора", "amal qilish"]),
-    ("termination", ["расторжен", "прекращен", "bekor qilish"]),
+    ("termination", ["расторжен", "расторгн", "прекращен", "bekor qilish"]),
+    ("confidentiality", ["конфиденциальн", "maxfiy"]),
+    ("personal_data", ["персональн"]),
+    ("ethics", ["корпоративной этики", "антикоррупц"]),
+    ("interaction", ["порядок взаимодействия", "взаимодействие сторон"]),
     ("requisites", ["реквизит", "адреса", "rekvizit"]),
     ("other", ["прочие", "заключительн", "особые"]),
 ]
+
+# Из каких разделов подпункт может быть отнесён к категории по собственному тексту (например, приёмка внутри раздела «Стоимость»)
+OWN_PARENTS = {
+    "payment": {"price", "other", "obligations", "subject"},
+    "acceptance": {"price", "payment", "obligations", "other", "delivery", "subject"},
+    "delivery": {"obligations", "other", "subject", "price"},
+    "termination": {"term", "other"},
+    "liability": {"other", "obligations"},
+}
 
 CLAUSE_START = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+(.+)$")
 
@@ -60,10 +73,9 @@ def classify(text: str, filename: str = "") -> str:
 
 
 def split_clauses(text: str) -> list[dict]:
-    """Разбивает текст на пункты по нумерации «1.», «2.3.», «4.1.2». Раздел наследует категорию заголовка."""
+    """Разбивает текст на пункты по нумерации «1.», «2.3.», «4.1.2». Раздел наследует категорию заголовка;
+    у каждого пункта есть и собственная категория по его тексту («own»)."""
     clauses: list[dict] = []
-    section_cat = "other"
-    section_title = None
     for raw in (text or "").splitlines():
         line = raw.strip()
         if not line:
@@ -72,37 +84,50 @@ def split_clauses(text: str) -> list[dict]:
         if m and not re.match(r"^\d{1,2}\.\d{1,2}\.\d{2,4}", line):  # не дата
             number, rest = m.group(1), m.group(2)
             is_section = "." not in number and (rest.isupper() or len(rest) < 70)
-            cat = categorize(rest)
-            if is_section:
-                section_cat = cat if cat != "other" else categorize(rest, default="other")
-                section_title = rest.strip()
-                clauses.append({"number": number, "title": section_title, "text": rest, "category": section_cat})
-            else:
-                own = categorize(rest)
-                # подпункт об оплате внутри раздела «Стоимость» относим к оплате
-                category = own if (section_cat in ("price", "other") and own == "payment") else (
-                    section_cat if section_cat != "other" else own)
-                clauses.append({"number": number, "title": section_title, "text": rest, "category": category})
+            clauses.append({"number": number, "text": rest, "is_section": is_section})
         elif clauses:
             clauses[-1]["text"] += " " + line
         else:
-            clauses.append({"number": None, "title": "Преамбула", "text": line, "category": "preamble"})
-    # склеить преамбулу
-    merged: list[dict] = []
+            clauses.append({"number": None, "text": line, "is_section": False})
+    section_cat, section_title = "other", None
+    out: list[dict] = []
     for c in clauses:
-        if merged and c["number"] is None and merged[-1]["number"] is None:
-            merged[-1]["text"] += " " + c["text"]
-        else:
-            merged.append(c)
-    return merged
+        if c["number"] is None:
+            if out and out[-1]["number"] is None:
+                out[-1]["text"] += " " + c["text"]
+            else:
+                out.append({"number": None, "title": "Преамбула", "text": c["text"], "category": "preamble", "own": "preamble"})
+            continue
+        own = categorize(c["text"][:250])
+        if c["is_section"]:
+            section_cat, section_title = categorize(c["text"][:120]), c["text"].strip()[:200]
+            out.append({"number": c["number"], "title": section_title, "text": c["text"], "category": section_cat, "own": section_cat})
+            continue
+        category = own if (section_cat in ("price", "other") and own == "payment") else (section_cat if section_cat != "other" else own)
+        out.append({"number": c["number"], "title": section_title, "text": c["text"], "category": category, "own": own})
+    return out
 
 
 def categorize(s: str, default: str = "other") -> str:
     t = s.lower()
     for cat, words in CLAUSE_CATEGORIES:
-        if any(w in t for w in words):
+        if any(re.search(w, t) for w in words):
             return cat
     return default
+
+
+def clauses_of(clauses: list[dict], cat: str) -> list[dict]:
+    """Пункты категории: по разделу, а также подпункты других разделов, чей собственный текст относится к категории
+    (с вложенными подпунктами: 8.2 → 8.2.1, 8.2.2)."""
+    sel = [c for c in clauses if c["number"] and "." in c["number"] and
+           (c["category"] == cat or (c.get("own") == cat and c["category"] in OWN_PARENTS.get(cat, set())))]
+    nums = {c["number"] for c in sel}
+    for c in clauses:
+        if c["number"] and c["number"] not in nums and any(c["number"].startswith(n + ".") for n in nums):
+            sel.append(c)
+            nums.add(c["number"])
+    order = {id(c): i for i, c in enumerate(clauses)}
+    return sorted(sel, key=lambda c: order[id(c)])
 
 
 def _find(clauses: list[dict], pattern: str, cats: tuple[str, ...] | None = None, flags=re.I):
@@ -146,31 +171,88 @@ def _role_near(text: str, start: int, end: int) -> str | None:
 
 
 def find_inns(text: str) -> list[dict]:
-    out = []
+    """ИНН/ПИНФЛ в тексте с ролью стороны. Роль берётся по первому вхождению, где она определяется;
+    если у всех найденных ИНН получилась одна и та же роль (реквизиты в две колонки) — роль считается неизвестной."""
+    out: dict[str, dict] = {}
     for m in re.finditer(r"(?:инн|stir|tin|пинфл|жшшир)\s*[:№]?\s*(\d[\d ]{7,16}\d)", text or "", re.I):
         inn = norm_inn(m.group(1))
-        if inn and inn not in [x["inn"] for x in out]:
-            role = _role_near(text, m.start(), m.end())
-            out.append({"inn": inn, "role": role})
-    return out
+        if not inn:
+            continue
+        x = out.setdefault(inn, {"inn": inn, "role": None})
+        if x["role"] is None:
+            x["role"] = _role_near(text, m.start(), m.end())
+    res = list(out.values())
+    roles = {x["role"] for x in res if x["role"]}
+    if len(res) > 1 and len(roles) == 1 and all(x["role"] for x in res):
+        for x in res:
+            x["role"] = None
+    return res
+
+
+def _name_core(name: str | None) -> str | None:
+    """«ООО "Get tickets"» → «get tickets» (без организационно-правовой формы и кавычек)."""
+    t = re.sub(r"[«»\"'“”„`]", " ", (name or "").lower())
+    t = re.sub(r"\b(ооо|ип|ао|ак|чп|оао|зао|ук|mchj|xk|aj|chp|qk|llc|ltd|ип ооо|ип ооо)\b", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t if len(t) >= 3 else None
+
+
+def role_by_name(text: str, name: str | None) -> str | None:
+    """Роль организации по её наименованию в преамбуле договора: «Исполнитель ООО «Get tickets»…»
+    или «ООО «…», именуемое в дальнейшем «Покупатель»»."""
+    core = _name_core(name)
+    if not core:
+        return None
+    low = (text or "").lower()
+    rx = re.compile(r"\s+".join(re.escape(w) for w in core.split()))
+    for m in rx.finditer(low):
+        after = low[m.end(): m.end() + 160]
+        mm = re.search(r"именуем\w*\s+в\s+дальнейшем\s+[«\"]?(\w+)", after)
+        if mm:
+            w = mm.group(1)
+            if w.startswith(SELLER_WORDS):
+                return "seller"
+            if w.startswith(BUYER_WORDS):
+                return "buyer"
+        before = low[max(0, m.start() - 40): m.start()]
+        found = [(before.rfind(w), "seller") for w in SELLER_WORDS] + [(before.rfind(w), "buyer") for w in BUYER_WORDS]
+        pos, role = max(found)
+        if pos >= 0:
+            return role
+    return None
 
 
 def find_accounts(text: str) -> list[str]:
     return list(dict.fromkeys(re.findall(r"(?<!\d)(\d{20})(?!\d)", (text or "").replace(" ", ""))))
 
 
-def parse_contract(text: str, own_inn: str | None = None) -> dict:
+def parse_contract(text: str, own_inn: str | None = None, own_name: str | None = None) -> dict:
     clauses = split_clauses(text)
-    flat = (text or "")[:4000]
+    flat = (text or "")[:6000]
     res: dict = {"evidence": {}, "warnings": []}
     ev = res["evidence"]
 
-    m = re.search(r"(?:договор|контракт|shartnoma)[а-я]*\s*(?:№|n|no\.?|#)\s*([\w\-/.]+)", flat, re.I)
+    # Номер и дата: «Договор № N от ДАТА», протокол подписания Didox («По договору № N от ДАТА»), «Дата подписания: ДАТА»
+    num_rx = r"(?:договор|контракт|shartnoma)[а-я]*\s*(?:№|n|no\.?|#)\s*([\w\-/.]+)"
+    m = re.search(num_rx + r"\s+от\s+" + DATE_RX, flat, re.I)
     if m:
-        res["number"] = m.group(1).strip(".")
-    m = re.search(DATE_RX, flat[:800], re.I)
+        res["number"], res["date"] = m.group(1).strip("."), to_date(m.group(2))
+    else:
+        m = re.search(num_rx, flat, re.I)
+        if m:
+            res["number"] = m.group(1).strip(".")
+        m = re.search(r"дата\s+(?:подписания|заключения)\s*:?\s*" + DATE_RX, flat, re.I)
+        if not m and res.get("number"):
+            pos = flat.find(res["number"])
+            m = re.search(DATE_RX, flat[pos: pos + 400], re.I)
+        if not m:
+            m = re.search(DATE_RX, flat[:800], re.I)
+        if m:
+            res["date"] = to_date(m.group(1))
+    m, c = _find(clauses, r"(?:возникши\w*|действует|вступает в силу)\s+с\s+" + DATE_RX, ("term", "other"))
     if m:
-        res["date"] = to_date(m.group(1))
+        res["valid_from"] = to_date(m.group(1))
+        ev["valid_from"] = _ev(c, m)
 
     # Стороны и ИНН
     inns = find_inns(text)
@@ -178,12 +260,18 @@ def parse_contract(text: str, own_inn: str | None = None) -> dict:
     others = [x for x in inns if x["inn"] != own_inn]
     if own_inn:
         own = next((x for x in inns if x["inn"] == own_inn), None)
+        role = role_by_name(text, own_name) or (own["role"] if own else None)
+        if not role and others and others[0]["role"]:
+            role = "buyer" if others[0]["role"] == "seller" else "seller"
         if not own:
             res["warnings"].append("ИНН нашей организации в тексте договора не найден")
-        elif own["role"] == "seller":
+        if role == "seller":
             res["direction"] = "sale"
-        else:
+        elif role == "buyer":
             res["direction"] = "purchase"
+        else:
+            res["warnings"].append("Не удалось определить роль организации в договоре (заказчик/покупатель или исполнитель/"
+                                   "поставщик) — укажите направление вручную")
     if others:
         res["counterparty_inn"] = others[0]["inn"]
     res["bank_accounts"] = find_accounts(text)
@@ -223,7 +311,7 @@ def parse_contract(text: str, own_inn: str | None = None) -> dict:
         res["amount_type"] = "ceiling"
     else:
         res["amount_type"] = "fixed" if res.get("amount") else "by_fact"
-    if re.search(r"(?:в том числе|включая|с учетом|с учётом)\s+ндс", low):
+    if re.search(r"(?:в том числе|включая|включа\w*|с учетом|с учётом)\s+ндс", low):
         res["vat_included"] = True
     elif re.search(r"без (?:учета |учёта )?ндс|ндс не облага", low):
         res["vat_included"] = False
@@ -243,10 +331,14 @@ def parse_contract(text: str, own_inn: str | None = None) -> dict:
         ev["auto_prolongation"] = _ev(c, m)
 
     # Оплата
-    pay = [c for c in clauses if c["category"] == "payment"]
+    pay = clauses_of(clauses, "payment")
     if pay:
         res["payment_terms"] = " ".join(f"{c['number'] or ''} {c['text']}" for c in pay)[:2000]
         ev["payment_terms"] = _ev(pay[0], None)
+    m, c = _find(pay, r"не позднее\s+(\d{1,2})\s*(?:\([^)]*\)\s*)?числа\s+месяца,?\s+следующего\s+за", ("payment",))
+    if m:
+        res["payment_day_of_next_month"] = int(m.group(1))
+        ev["payment_day_of_next_month"] = _ev(c, m)
     m, c = _find(clauses, r"в течение\s+(\d{1,3})\s*(?:\([^)]*\)\s*)?(банковских|рабочих|календарных)?\s*дн", ("payment",))
     if m and c and c["category"] == "payment":
         res["payment_days"] = int(m.group(1))
@@ -258,7 +350,7 @@ def parse_contract(text: str, own_inn: str | None = None) -> dict:
 
     for key, cat in (("delivery_terms", "delivery"), ("acceptance_terms", "acceptance"),
                      ("liability_terms", "liability"), ("termination_terms", "termination")):
-        cl = [c for c in clauses if c["category"] == cat and c["number"] and "." in c["number"]]
+        cl = clauses_of(clauses, cat)
         if cl:
             res[key] = " ".join(f"{c['number']} {c['text']}" for c in cl)[:3000]
             ev[key] = _ev(cl[0], None)

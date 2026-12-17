@@ -56,9 +56,11 @@ export function ContractForm({ open, initial, onClose, onSaved }: { open: boolea
           <DropUpload accept=".pdf,.docx,.txt,.jpg,.jpeg,.png,.tif,.tiff" onFile={onFile}
             hint="PDF, DOCX, скан (OCR: русский, узбекский, английский). Поля будут заполнены автоматически — проверьте их перед сохранением." />
           {analysis && (
-            <Alert style={{ marginTop: 12 }} type={analysis.warning ? "warning" : "success"} showIcon
+            <Alert style={{ marginTop: 12 }} type={analysis.warning || analysis.fields?.warnings?.length ? "warning" : "success"} showIcon
               message={`Распознано: ${analysis.doc_type === "contract" ? "договор" : analysis.doc_type} · метод извлечения: ${analysis.file.extraction_method}`}
-              description={<>{analysis.warning}{analysis.extraction_error && <div>Ошибка извлечения: {analysis.extraction_error}</div>}</>} />
+              description={<>{analysis.warning}
+                {(analysis.fields?.warnings || []).map((w: string, i: number) => <div key={i}>{w}</div>)}
+                {analysis.extraction_error && <div>Ошибка извлечения: {analysis.extraction_error}</div>}</>} />
           )}
           <Divider />
         </>
