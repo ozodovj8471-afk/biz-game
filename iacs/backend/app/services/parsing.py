@@ -88,13 +88,15 @@ def didox_stamp(text: str) -> dict | None:
             "cancelled": any(e in ("отменен", "отозван", "аннулирован") for e in events)}
 
 
+# «АКТ», «АКТ № 41», «АКТ № 41 от 30.11.2026 г.» перед видом акта («оказанных услуг», «выполненных работ»)
+ACT_HEAD = r"акт(?:\s*(?:№|n)\s*[\w\-/]+)?(?:\s+от\s+[\d.]+(?:\s*г(?:ода)?\.?)?)?\s+"
 TITLE_RULES = [  # по заголовку документа (начало строки)
     ("invoice", r"сч[её]т[\s-]*фактур|hisob[\s-]*faktura"),
     ("bill", r"сч[её]т\b|hisob\b"),
     ("reconciliation", r"акт\s+сверки|solishtirma"),
     ("reimbursement", r"акт\s+на\s+возмещени|возмещени"),
-    ("act_services", r"акт\s+(?:об\s+)?оказан|отч[её]т\b.{0,40}оказан|xizmatlar\s+ko'rsatilganligi"),
-    ("act_works", r"акт\s+(?:при[её]мки\s+)?выполненных|bajarilgan\s+ishlar"),
+    ("act_services", ACT_HEAD + r"(?:при[её]ма[-\s]+сдачи\s+)?(?:об\s+)?оказан|отч[её]т\b.{0,40}оказан|xizmatlar\s+ko'rsatilganligi"),
+    ("act_works", ACT_HEAD + r"(?:при[её]м(?:ки|а[-\s]+сдачи)\s+)?выполненных|bajarilgan\s+ishlar"),
     ("acceptance_act", r"акт\s+при[её]ма"),
     ("supplement", r"дополнительное\s+соглашение|доп\.?\s*соглашение|qo'shimcha\s+kelishuv"),
     ("specification", r"спецификаци|spetsifikatsiya"),
@@ -355,6 +357,8 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
     контрагента: если роль организации по её наименованию не найдена, она противоположна роли контрагента."""
     clauses = split_clauses(text)
     flat = (text or "")[:6000]
+    # заголовок вразрядку: «Д О Г О В О Р № 4» → «ДОГОВОР № 4»
+    flat = re.sub(r"(?m)^(\s*)((?:[^\W\d_] ){3,}[^\W\d_])\b", lambda m: m.group(1) + m.group(2).replace(" ", ""), flat)
     res: dict = {"evidence": {}, "warnings": []}
     ev = res["evidence"]
 
@@ -636,7 +640,8 @@ def parse_primary(text: str, kind: str) -> dict:
     m = re.search(r"(?:всего|итого)[^\d\n]{0,40}(?:с\s+ндс|к оплате)?[^\d\n]{0,20}" + NUM, low)
     if m:
         res["total_amount"] = to_number(m.group(1))
-    m = re.search(r"(?:в том числе\s+)?ндс[^\d\n]{0,25}(?:\d{1,2}\s*%[^\d\n]{0,10})?" + NUM, low)
+    # сумма НДС: «в том числе НДС 12%: 12 000», «НДС: 12 000»; «итого с НДС» / «без НДС» — не сумма налога
+    m = re.search(r"(?<!\bс\s)(?<!\bбез\s)(?<!\bс\sучетом\s)(?<!\bс\sучётом\s)\bндс[^\d\n]{0,25}(?:\d{1,2}\s*%[^\d\n]{0,10})?" + NUM, low)
     if m:
         res["vat_amount"] = to_number(m.group(1))
     inns = find_inns(text)

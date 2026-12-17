@@ -124,3 +124,33 @@ def download(file_id: int, ctx: OrgContext = Depends(org_reader)):
 def file_text(file_id: int, ctx: OrgContext = Depends(org_reader)):
     f = ctx.get(StoredFile, file_id)
     return {"id": f.id, "name": f.original_name, "method": f.extraction_method, "error": f.extraction_error, "text": f.extracted_text}
+
+
+@router.post("/batch")
+def batch_upload(files: list[UploadFile] = File(...), kind: str | None = Form(None), ctx: OrgContext = Depends(org_writer)):
+    """Пакетная загрузка договоров и актов/накладных. Каждый файл обрабатывается отдельно: ошибка одного не мешает остальным.
+    Обработчик синхронный — FastAPI выполняет его в пуле потоков, OCR сканов не блокирует остальные запросы."""
+    from app.services import batch_upload as bu
+
+    if len(files) > bu.MAX_FILES:
+        raise HTTPException(400, f"За один раз — не больше {bu.MAX_FILES} файлов")
+    if kind and kind not in ("contract",) + bu.PRIMARY:
+        raise HTTPException(400, "Пакетно загружаются договоры, акты и накладные")
+    results = []
+    for up in files:
+        data = up.file.read()
+        name = up.filename or "file"
+        try:
+            with ctx.db.begin_nested():
+                results.append(bu.process(ctx, data, name, up.content_type, kind))
+        except HTTPException as e:
+            results.append({"file": name, "status": "error", "message": str(e.detail), "warnings": []})
+        except Exception as e:  # noqa: BLE001 — файл не должен ронять весь пакет
+            results.append({"file": name, "status": "error", "message": f"Ошибка обработки: {e}", "warnings": []})
+    audit.log(ctx, "import", "file", None, f"Пакетная загрузка: {len(files)} файл(ов)", None,
+              details="; ".join(f"{r['file']}: {r['status']}" for r in results)[:2000])
+    ctx.db.commit()
+    stats: dict = {}
+    for r in results:
+        stats[r["status"]] = stats.get(r["status"], 0) + 1
+    return {"stats": stats, "results": results}

@@ -7,6 +7,7 @@ import { api, openFile, showErr } from "../api";
 import { ArchiveButton, DropUpload, FindingsTable, KV, PageTitle, formData, useLoad } from "../components/common";
 import { DIRECTIONS, fmtDate, fmtDateTime, fmtMoney, StatusTag, toIso } from "../utils";
 import { useAuth } from "../auth";
+import BatchUpload from "../components/BatchUpload";
 import { SPEC_ITEM_COLUMNS, SpecForm, vatTag } from "./Specifications";
 
 const DATE_FIELDS = ["date", "valid_from", "valid_to"];
@@ -133,6 +134,7 @@ export function Contracts() {
       <PageTitle title="Договоры" extra={<>
         <Input.Search placeholder="Номер, предмет, контрагент, ИНН" allowClear onSearch={setQ} style={{ width: 300 }} />
         <Checkbox checked={archived} onChange={(e) => setArchived(e.target.checked)}>Архив</Checkbox>
+        {can("write") && <BatchUpload onDone={reload} />}
         {can("write") && <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>Загрузить договор</Button>}
       </>} />
       <Table<any> rowKey="id" loading={loading} dataSource={data || []}

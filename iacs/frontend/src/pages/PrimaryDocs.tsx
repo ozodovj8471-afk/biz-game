@@ -5,6 +5,7 @@ import dayjs from "dayjs";
 import { Link } from "react-router-dom";
 import { api, openFile, showErr } from "../api";
 import { ArchiveButton, DropUpload, PageTitle, formData, useLoad } from "../components/common";
+import BatchUpload from "../components/BatchUpload";
 import ContractSelect from "../components/ContractSelect";
 import { fmtDate, fmtMoney, toIso } from "../utils";
 import { useAuth } from "../auth";
@@ -39,6 +40,7 @@ export default function PrimaryDocs() {
     <>
       <PageTitle title="Акты и первичные документы" extra={<>
         <Input.Search placeholder="Номер, контрагент" allowClear onSearch={setQ} style={{ width: 260 }} />
+        {can("write") && <BatchUpload onDone={reload} />}
         {can("write") && <Button type="primary" icon={<PlusOutlined />} onClick={() => { form.resetFields(); setInfo(null); setOpen(true); }}>Загрузить документ</Button>}
       </>} />
       <Table<any> rowKey="id" loading={loading} dataSource={data || []}
