@@ -53,7 +53,9 @@ export default function PrimaryDocs() {
         ]} />
       <Modal title="Первичный документ" open={open} width={1000} destroyOnHidden onCancel={() => setOpen(false)} onOk={() => form.submit()} okText="Сохранить">
         <DropUpload accept=".pdf,.docx,.txt,.jpg,.jpeg,.png,.tif" onFile={onFile} hint="Акт, накладная, акт приёма-передачи: реквизиты и суммы будут распознаны — проверьте перед сохранением" />
-        {info?.warning && <Alert style={{ marginTop: 12 }} type="warning" showIcon message={info.warning} />}
+        {info && <Alert style={{ marginTop: 12 }} type={info.warning || info.type_warning ? "warning" : "info"} showIcon
+          message={`Распознано: ${info.doc_type_title || info.doc_type}`}
+          description={(info.type_warning || info.warning) && <>{info.type_warning && <div>{info.type_warning}</div>}{info.warning}</>} />}
         <Divider />
         <Form form={form} layout="vertical" initialValues={{ doc_type: "act_services", direction: "in", signed: true, currency: "UZS" }} onFinish={async (v) => {
           const body: any = { ...v };

@@ -1,5 +1,6 @@
 """Извлечение текста из документов: PDF (текстовый слой → OCR), DOCX, XLSX, изображения, JSON/XML/TXT."""
 import io
+import re
 import json
 import logging
 from pathlib import Path
@@ -20,6 +21,29 @@ def ocr_image(img) -> str:
     return pytesseract.image_to_string(img, lang=get_settings().ocr_languages)
 
 
+SHORT_WORDS = set("и в с к о у а я по на от до за из не но же ли бы во со об их ее её мы вы он г гг д т п ул va bu u i ва да ham".split())
+
+
+def text_quality(t: str) -> float | None:
+    """Доля «мусорных» слов в текстовом слое страницы (0 — чистый текст). None — текста слишком мало для оценки.
+    Мусор: обрывки из 1–2 букв, смешение кириллицы и латиницы в слове, заглавная буква внутри слова
+    («MACbY JTVIflTVI» — кириллица, сохранённая в PDF с неверной кодировкой шрифта)."""
+    toks = re.findall(r"[^\W\d_]+", t or "")
+    if len(toks) < 15:
+        return None
+    bad = 0
+    for w in toks:
+        if len(w) <= 2 and w.lower() not in SHORT_WORDS:
+            bad += 1
+        elif re.search(r"[a-zа-яё][A-ZА-ЯЁ]", w) or (re.search(r"[A-Za-z]", w) and re.search(r"[А-Яа-яЁё]", w)):
+            bad += 1
+    return bad / len(toks)
+
+
+STAMP = re.compile(r"^\s*Документ\s+(?:подписан|отказан|отменен|отменён)\s*:", re.I)
+GARBLED = 0.18  # выше — текстовый слой страницы сомнителен, страница распознаётся OCR
+
+
 def _pdf(data: bytes) -> ExtractionResult:
     import pdfplumber
 
@@ -31,18 +55,32 @@ def _pdf(data: bytes) -> ExtractionResult:
     except Exception as e:  # повреждённый PDF
         return ExtractionResult("", "none", f"Не удалось прочитать PDF: {e}")
     text = "\n".join(parts).strip()
-    if len(text) >= 40 * max(1, len(parts)) or not get_settings().ocr_enabled:
+    if not get_settings().ocr_enabled:
         return ExtractionResult(text, "text")
-    # Скан: распознаём страницы
+    scan = len(text) < 40 * max(1, len(parts))
+    # Страницы без текста или с испорченным текстовым слоем (часто — сканы с «наложенным» неверным текстом)
+    # (штамп подписей Didox — таблица из коротких слов, его не перераспознаём)
+    suspicious = [i for i, t in enumerate(parts)
+                  if scan or len(t.strip()) < 40 or ((text_quality(t) or 0) > GARBLED and not STAMP.match(t))][:30]
+    if not suspicious:
+        return ExtractionResult(text, "text")
     try:
         import pypdfium2 as pdfium
 
         doc = pdfium.PdfDocument(data)
-        ocr_parts = []
-        for i in range(min(len(doc), 30)):
-            img = doc[i].render(scale=300 / 72).to_pil()
-            ocr_parts.append(ocr_image(img))
-        return ExtractionResult("\n".join(ocr_parts).strip(), "ocr")
+        replaced = 0
+        for i in suspicious:
+            o = ocr_image(doc[i].render(scale=300 / 72).to_pil()).strip()
+            q_old, q_new = text_quality(parts[i]), text_quality(o)
+            if not o:
+                continue
+            # OCR заменяет текстовый слой, только если результат лучше: страница была пустой или мусора стало заметно меньше
+            if len(parts[i].strip()) < 40 or q_old is None or (q_new is not None and q_new < q_old - 0.05):
+                parts[i], replaced = o, replaced + 1
+        out = "\n".join(parts).strip()
+        if scan:
+            return ExtractionResult(out, "ocr")
+        return ExtractionResult(out, "text+ocr" if replaced else "text")
     except Exception as e:
         log.exception("OCR failed")
         return ExtractionResult(text, "text", f"OCR недоступен или завершился ошибкой: {e}")
@@ -116,3 +154,14 @@ def extract(data: bytes, filename: str) -> ExtractionResult:
         log.exception("extraction failed")
         return ExtractionResult("", "none", f"Ошибка извлечения текста: {e}")
     return ExtractionResult("", "none", f"Формат {ext or 'без расширения'} не поддерживается для извлечения текста")
+
+
+def pdf_first_page_text(data: bytes) -> str:
+    """Текстовый слой первой страницы (штамп подписей Didox) без OCR."""
+    import pdfplumber
+
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            return (pdf.pages[0].extract_text(x_tolerance=1.5) or "") if pdf.pages else ""
+    except Exception:
+        return ""

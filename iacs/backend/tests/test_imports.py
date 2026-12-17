@@ -263,3 +263,99 @@ def test_didox_document_archive(org):
     d = api.get(f"/invoices/{inv['id']}")
     codes = {f["code"] for f in d["latest_run"]["findings"]}
     assert d["primary_links"] and not any(c.startswith("missing_") for c in codes) and "primary_items_mismatch" not in codes, codes
+
+
+def _pdf(pages: list[list[str]]) -> bytes:
+    from reportlab.pdfgen import canvas
+
+    from app.services.reports import _pdf_fonts
+
+    _pdf_fonts()
+    b = io.BytesIO()
+    c = canvas.Canvas(b)
+    for lines in pages:
+        c.setFont("DejaVu", 10)
+        for k, line in enumerate(lines):
+            c.drawString(40, 800 - 14 * k, line)
+        c.showPage()
+    c.save()
+    return b.getvalue()
+
+
+def test_didox_archive_contracts(org):
+    """Произвольные документы архива Didox: договор создаётся проектом (с файлом и проверкой), отказанная версия договора и
+    счёт на оплату не загружаются; ЭСФ по договору находит его и получает предупреждение до подтверждения бухгалтером."""
+    import json as _json
+    import zipfile
+
+    api, o = org
+    cp = next_inn()
+    contract = ["ДОГОВОР № 77/1 оказания услуг", "г. Ташкент 01.11.2026",
+                "ООО «Бета Трейд», именуемое в дальнейшем «Заказчик», и ООО «Гамма Сервис», именуемое в дальнейшем",
+                "«Исполнитель», заключили настоящий договор о нижеследующем:",
+                "1. ПРЕДМЕТ ДОГОВОРА",
+                "1.1. Исполнитель обязуется оказать услуги по уборке помещений, а Заказчик обязуется их оплатить.",
+                "2. СТОИМОСТЬ И ПОРЯДОК РАСЧЕТОВ",
+                "2.1. Стоимость услуг составляет 12 000 000 (двенадцать миллионов) сум, включая НДС.",
+                "2.2. Оплата производится в течение 10 банковских дней после подписания акта оказанных услуг.",
+                "3. СРОК ДЕЙСТВИЯ",
+                "3.1. Договор действует до 31.12.2026.",
+                "4. РЕКВИЗИТЫ СТОРОН", f"Заказчик: ИНН {o['inn']}", f"Исполнитель: ИНН {cp}"]
+
+    def stamp(event2: str):
+        return ["Документ подписан: Документ " + event2 + ":", "1дата:2026.11.01 10:00:00 2дата:2026.11.02 11:00:00",
+                "серийный номер: 1111 серийный номер: 2222", f"ИНН: {cp} ИНН: {o['inn']}", "фио: A B фио: C D",
+                "Номер и дата документа № 77/1 от 01.11.2026", "По договору № 77/1 от 01.11.2026"]
+
+    def inner(name, doc, original, stamped):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr(f"{name}.json", _json.dumps(doc))
+            z.writestr(f"{name}.pdf", stamped)
+            z.writestr(f"{name}_original.pdf", original)
+            z.writestr(f"{name}-1.p7s", b"sig")
+        return b.getvalue()
+
+    meta = {"document": {"documentno": "77/1", "documentdate": "2026-11-01", "documentname": "Договор"},
+            "sellertin": cp, "seller": {"name": "ООО «Гамма Сервис»"}, "buyertin": o["inn"], "buyer": {"name": "ООО «Бета Трейд»"}}
+    bill = ["Счет на оплату № 5 от 03.11.2026", "Договор № 77/1 от 01.11.2026", "Исполнитель: ООО «Гамма Сервис»",
+            "Услуги по уборке помещений за ноябрь 2026 года, сумма к оплате 1 000 000 сум"]
+    parts = {"c1.zip": inner("C1", {**meta, "documentid": "c1"}, _pdf([contract]), _pdf([stamp("подписан"), contract])),
+             "c2.zip": inner("C2", {**meta, "documentid": "c2"}, _pdf([contract]), _pdf([stamp("отказан"), contract])),
+             "b1.zip": inner("B1", {**meta, "documentid": "b1", "document": {"documentno": "5"}}, _pdf([bill]),
+                             _pdf([stamp("подписан"), bill]))}
+
+    def outer(names):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            for n in names:
+                z.writestr(n, parts[n])
+        return b.getvalue()
+
+    r = api.post("/imports/esf_json", files={"file": ("archive.zip", outer(["c1.zip", "c2.zip", "b1.zip"]), "application/zip")})
+    assert r["stats"] == {"created": 0, "existing": 0, "contracts_created": 1, "status_skipped": 1, "other_skipped": 1}, r
+    reasons = " | ".join(s["reason"] for s in r["skipped"])
+    assert "отказан" in reasons and "счёт на оплату" in reasons, reasons
+    cid = r["contract_ids"][0]
+    d = api.get(f"/contracts/{cid}")
+    c = d["contract"]
+    assert c["status"] == "draft" and c["number"] == "77/1" and c["date"] == "2026-11-01" and c["direction"] == "purchase"
+    assert c["file_id"] and d["clauses"] and d["counterparty"]["inn"] == cp and c["valid_to"] == "2026-12-31"
+    assert any("архива Didox" in w for w in c["extracted"]["warnings"]) and c["analysis"]
+    # повторный импорт того же архива — без дублей
+    r2 = api.post("/imports/esf_json", files={"file": ("archive2.zip", outer(["b1.zip", "c1.zip"]), "application/zip")})
+    assert r2["stats"].get("contracts_existing") == 1 and "contracts_created" not in r2["stats"], r2
+
+    esf = [["Вх/Исх", "Статус", "Документ (тип)", "Договор (№ от)", "Наименование контрагента", "ИНН контрагента", "Номер документа",
+            "Дата документа", "Сумма без НДС", "Сумма НДС", "Сумма с НДС", "ID у роуминга"],
+           ["Вх.", "Подписан", "Счет-фактура", "77/1 от 01.11.2026", "ООО «Гамма Сервис»", cp, "31", "2026-11-30", 1000000.0, 120000.0,
+            1120000.0, "e" * 24]]
+    upload(api, "didox_registry", esf)
+    inv = api.get("/invoices")[0]
+    api.post(f"/invoices/{inv['id']}/verify", {"use_ai": False})
+    codes = {f["code"] for f in api.get(f"/invoices/{inv['id']}")["latest_run"]["findings"]}
+    assert "contract_draft" in codes and "contract_not_found" not in codes, codes
+    assert api.post(f"/contracts/{cid}/confirm", {})["status"] == "active"
+    api.post(f"/invoices/{inv['id']}/verify", {"use_ai": False})
+    codes = {f["code"] for f in api.get(f"/invoices/{inv['id']}")["latest_run"]["findings"]}
+    assert "contract_draft" not in codes, codes

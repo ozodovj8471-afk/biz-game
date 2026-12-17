@@ -206,7 +206,25 @@ def json_docs_from_zip(data: bytes) -> list:
             for o in (obj if isinstance(obj, list) else [obj]):
                 if isinstance(o, dict):
                     o = {**o, "_source_name": path}
+                    if didox_json_kind(o) == "other":
+                        o.update(_didox_pdfs(zf, i.filename))
                 docs.append(o)
+
+    def _didox_pdfs(zf, json_name: str) -> dict:
+        """PDF произвольного документа рядом с его JSON: «<ID>_original.pdf» — файл как загружен отправителем,
+        «<ID>.pdf» — печатная форма Didox со штампом подписей первой страницей."""
+        stem = json_name[:-5]
+        names = {x.filename: x for x in zf.infolist()}
+        out = {}
+        for key, name in (("_pdf_original", stem + "_original.pdf"), ("_pdf_stamped", stem + ".pdf")):
+            info = names.get(name)
+            if info is None:
+                continue
+            budget["bytes"] += info.file_size
+            if budget["bytes"] > ZIP_MAX_BYTES:
+                raise ValueError(f"Архив слишком большой (не более {ZIP_MAX_FILES} файлов и 300 МБ в распакованном виде)")
+            out[key] = zf.read(info)
+        return out
 
     walk(data, "", 0)
     if not docs:
@@ -279,6 +297,8 @@ def upsert_primary_from_json(ctx, data: dict, file_id, stats: dict) -> PrimaryDo
 def import_esf_json(ctx, obj, file_id) -> dict:
     docs = obj if isinstance(obj, list) else [obj]
     stats, errors, ids = {"created": 0, "existing": 0}, [], []
+    skipped: list = []
+    ids_contracts: list = []
     own = ctx.org.inn
     for i, d in enumerate(docs, 1):
         src = d.pop("_source_name", None) if isinstance(d, dict) else None
@@ -293,7 +313,14 @@ def import_esf_json(ctx, obj, file_id) -> dict:
                     upsert_primary_from_json(ctx, parse_act_json(d) if kind == "act" else parse_waybill_json(d), file_id, stats)
                 continue
             if kind == "other" and src:
-                stats["other_skipped"] = stats.get("other_skipped", 0) + 1  # произвольные и прочие документы архива
+                pdf = d.pop("_pdf_original", None) or d.get("_pdf_stamped")
+                stamped = d.pop("_pdf_stamped", None)
+                if not pdf:
+                    stats["other_skipped"] = stats.get("other_skipped", 0) + 1
+                    skipped.append({"row": i, "reason": f"{where}: произвольный документ без PDF — не загружен"})
+                    continue
+                with ctx.db.begin_nested():
+                    import_didox_other(ctx, d, pdf, stamped, where, i, stats, skipped, ids_contracts)
                 continue
             with ctx.db.begin_nested():  # ошибка в документе откатывает только этот документ
                 data = parse_esf_json(d)
@@ -315,7 +342,8 @@ def import_esf_json(ctx, obj, file_id) -> dict:
         except Exception as e:  # документ с ошибкой не прерывает импорт
             errors.append({"row": i, "error": f"{where}: {e}"})
     b = _batch(ctx, "esf_json", file_id, stats, errors)
-    return {"batch_id": b.id, "stats": stats, "errors": errors, "invoice_ids": ids}
+    return {"batch_id": b.id, "stats": stats, "errors": errors, "skipped": skipped, "invoice_ids": ids,
+            "contract_ids": ids_contracts}
 
 
 def registry_doc_kind(dtype: str) -> str:
@@ -719,3 +747,114 @@ def import_osv(ctx, rows, file_id, period: str, account: str = "6010") -> dict:
     batch.stats = dict(stats)
     ctx.db.flush()
     return {"batch_id": batch.id, "stats": stats, "errors": errors}
+
+
+def _didox_parties(d: dict) -> list[tuple[str, str | None]]:
+    """Стороны произвольного документа Didox: (ИНН/ПИНФЛ, наименование). seller/buyer здесь — отправитель и получатель,
+    а не роли по договору."""
+    out = []
+    for tin_key, obj_key in (("sellertin", "seller"), ("buyertin", "buyer")):
+        if d.get(tin_key):
+            out.append((str(d[tin_key]), (d.get(obj_key) or {}).get("name")))
+    if isinstance(d.get("owner"), dict) and d["owner"].get("tin"):
+        out.append((str(d["owner"]["tin"]), d["owner"].get("name")))
+    for c in d.get("clients") or []:
+        if isinstance(c, dict) and c.get("tin"):
+            out.append((str(c["tin"]), c.get("name")))
+    return out
+
+
+def import_didox_other(ctx, d: dict, pdf: bytes, stamped: bytes | None, where: str, row: int, stats: dict, skipped: list,
+                       contract_ids: list):
+    """Произвольный документ архива Didox. Договор создаётся в статусе «Проект» — бухгалтер проверяет поля и подтверждает его;
+    остальные документы (счета на оплату, письма, акты сверки) не загружаются и перечисляются в отчёте импорта."""
+    from app.services import parsing, storage
+    from app.services.contract_store import CONTRACT_FIELDS, create_contract
+    from app.services.extraction import extract, pdf_first_page_text
+
+    def skip(reason: str, stat: str = "other_skipped"):
+        stats[stat] = stats.get(stat, 0) + 1
+        skipped.append({"row": row, "reason": f"{where}: {reason}"})
+
+    doc = d.get("document") or {}
+    title = " ".join(x for x in (doc.get("documentname"), f"№ {doc['documentno']}" if doc.get("documentno") else None,
+                                 f"от {doc['documentdate']}" if doc.get("documentdate") else None) if x) or "без номера"
+    own = ctx.org.inn
+    parties = _didox_parties(d)
+    if own not in {norm_inn(t) or t for t, _ in parties}:
+        skip(f"документ «{title}»: ИНН организации {own} не является стороной — не загружен")
+        return
+    body = extract(pdf, "document.pdf")
+    stamp_text = pdf_first_page_text(stamped) if stamped and stamped is not pdf else body.text
+    stamp = parsing.didox_stamp(stamp_text)
+    kind = parsing.classify(body.text)
+    if kind != "contract":
+        skip(f"{parsing.DOC_KIND_TITLES.get(kind, kind)} «{title}» — не договор, не загружен")
+        return
+    if stamp and (stamp["refused"] or stamp["cancelled"]):
+        what = "отказан" if stamp["refused"] else "отменён"
+        skip(f"договор «{title}» в Didox {what} (по штампу печатной формы) — не загружен", "status_skipped")
+        return
+    cp_tin, cp_name = next(((t, n) for t, n in parties if (norm_inn(t) or t) != own), (None, None))
+    didox_own_name = next((n for t, n in parties if (norm_inn(t) or t) == own and n), None)
+    p = parsing.parse_contract(body.text, own, ctx.org.name, own_aliases=[didox_own_name] if didox_own_name else None,
+                               counterparty_name=cp_name)
+    number = p.get("number") or str(doc.get("documentno") or "").strip()
+    date_ = p.get("date") or to_date(doc.get("documentdate"))
+    if not number:
+        skip(f"договор «{title}»: номер не найден ни в JSON, ни в тексте — загрузите его вручную")
+        return
+    cp_tin = cp_tin or p.get("counterparty_inn")
+    cp = None
+    if cp_tin and len(digits(cp_tin)) == 14 and not linking.find_counterparty(ctx, cp_tin):
+        # ИП: в Didox — ПИНФЛ, в тексте договора — 9-значный ИНН. Единственный «чужой» ИНН из текста — ИНН контрагента
+        text_inns = {x["inn"] for x in p.get("inns") or [] if x["inn"] != own and len(x["inn"]) == 9}
+        if len(text_inns) == 1:
+            cp, _ = linking.get_or_create_counterparty(ctx, text_inns.pop(), cp_name)
+            linking.remember_pinfl(ctx, cp, cp_tin, f"договор Didox {title}: ПИНФЛ в Didox, ИНН в тексте договора")
+    if cp is None:
+        cp, _ = linking.get_or_create_counterparty(ctx, cp_tin, cp_name) if cp_tin else (None, False)
+        if cp and len(digits(cp_tin)) == 14:
+            linking.remember_pinfl(ctx, cp, cp_tin, f"договор Didox {title}")
+    exists = next((c for c in ctx.db.scalars(select(Contract).where(Contract.organization_id == ctx.org_id,
+                                                                     Contract.archived_at.is_(None),
+                                                                     Contract.counterparty_id == (cp.id if cp else None)))
+                   if norm_docnum(c.number) == norm_docnum(number)), None)
+    if exists:
+        stats["contracts_existing"] = stats.get("contracts_existing", 0) + 1
+        return
+    f = storage.save_bytes(ctx, pdf, f"Договор {number}.pdf"[:200], "application/pdf", allow_existing=True)
+    if not f.extraction_method:
+        f.extracted_text, f.extraction_method, f.extraction_error = body.text, body.method, body.error
+        f.doc_type_guess = "contract"
+    warnings = list(p.get("warnings") or [])
+    warnings.insert(0, "Договор загружен из архива Didox автоматически — проверьте поля и переведите в статус «Действует».")
+    if stamp is None:
+        warnings.append("В архиве нет печатной формы со штампом подписей Didox — статус подписания не определён.")
+    elif own not in stamp["signer_inns"]:
+        warnings.append("По штампу Didox организация договор не подписывала (подписи только контрагента).")
+    elif len(stamp["signer_inns"]) < 2:
+        warnings.append("По штампу Didox договор подписан только одной стороной.")
+    if p.get("number") and doc.get("documentno") and norm_docnum(p["number"]) != norm_docnum(str(doc["documentno"])):
+        warnings.append(f"Номер в тексте договора ({p['number']}) отличается от номера в карточке Didox ({doc['documentno']}).")
+    fields = {k: p[k] for k in CONTRACT_FIELDS if p.get(k) is not None}
+    fields.update(number=str(number)[:100], date=date_, status="draft", file_id=f.id, counterparty_id=cp.id if cp else None)
+    fields.setdefault("direction", "purchase")  # если роль не определена, в предупреждениях есть просьба указать вручную
+    extracted = {k: v for k, v in p.items() if k not in ("clauses", "evidence")}
+    extracted.update(warnings=warnings, didox={"document_id": d.get("documentid"), "stamp": stamp})
+    fields["extracted"] = _jsonable(extracted)
+    c = create_contract(ctx, fields, audit_details=f"Импорт из архива Didox: {title}")
+    stats["contracts_created"] = stats.get("contracts_created", 0) + 1
+    contract_ids.append(c.id)
+
+
+def _jsonable(v):
+    import datetime as _dt
+
+    if isinstance(v, dict):
+        return {k: _jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_jsonable(x) for x in v]
+    if isinstance(v, (_dt.date, _dt.datetime)):
+        return v.isoformat()
+    return v

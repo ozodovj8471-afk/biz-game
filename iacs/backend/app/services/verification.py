@@ -8,6 +8,7 @@
 
 Принцип формулировок: отсутствие документа в базе ≠ его фактическое отсутствие. Пишем «не найден в базе».
 """
+import re
 from datetime import date, timedelta
 
 from rapidfuzz import fuzz
@@ -216,6 +217,11 @@ class Checker:
             "id": c.id, "label": contract_label(c), "link": res["reason"], "subject_type": c.subject_type,
             "effective_terms": {k: {"value": v["value"], "source": v["source"]} for k, v in t["terms"].items()},
             "applied_supplements": t["applied_supplements"], "future_supplements": t["future_supplements"]}
+        if c.status == "draft":
+            self.add(2, "yellow", "contract_draft", "Договор в статусе «Проект»",
+                     f"{contract_label(c)} не подтверждён бухгалтером (например, загружен из архива Didox автоматически). "
+                     "Условия договора применены к проверке, но их нужно сверить с подписанным документом.",
+                     doc=self.cdoc(), action="Открыть договор, проверить извлечённые поля и перевести в статус «Действует».")
         if res.get("weak"):
             self.add(2, "yellow", "contract_weak_link", "Договор определён по контрагенту",
                      res["reason"].capitalize() + ".", doc=self.cdoc(),
@@ -286,6 +292,9 @@ class Checker:
             return
         subject = value(self.terms, "subject") or ""
         corpus = subject + " " + " ".join(cl.text for cl in c.clauses if cl.category == "subject")
+        # предмет со ссылкой на раздел/пункт договора («продукцию, указанную в статье 2») — учитываем текст этого раздела
+        for ref in re.findall(r"указанн\w*\s+в\s+(?:стать\w*|раздел\w*|пункт\w*|п\.)\s*(\d{1,2}(?:\.\d{1,2})?)", subject, re.I):
+            corpus += " " + " ".join(cl.text for cl in c.clauses if cl.number and (cl.number == ref or cl.number.startswith(ref + ".")))
         corpus += " " + " ".join(i.name for s in linking.contract_specifications(self.ctx, c) for i in s.items)
         if not corpus.strip():
             self.add(2, "yellow", "no_subject", "Предмет договора не заполнен",

@@ -49,8 +49,81 @@ ORDINAL_DAYS = {"первого": 1, "второго": 2, "третьего": 3,
 CLAUSE_START = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+(.+)$")
 
 
+DOC_KIND_TITLES = {
+    "contract": "договор", "supplement": "доп. соглашение", "specification": "спецификация", "invoice": "счёт-фактура (ЭСФ)",
+    "act_services": "акт оказанных услуг / отчёт об оказании услуг", "act_works": "акт выполненных работ",
+    "waybill": "накладная", "acceptance_act": "акт приёма-передачи", "payment": "платёжное поручение",
+    "bill": "счёт на оплату (не счёт-фактура)", "letter": "письмо / уведомление", "reconciliation": "акт сверки",
+    "reimbursement": "акт (счёт) на возмещение расходов", "unknown": "тип не определён",
+}
+
+STAMP_START = re.compile(r"^\s*Документ\s+(?:подписан|отказан|отменен|отменён|отозван|аннулирован)\s*:", re.I)
+STAMP_EVENT = re.compile(r"Документ\s+(подписан|отказан|отменен|отменён|отозван|аннулирован)\s*:", re.I)
+
+
+def split_didox_stamp(text: str) -> tuple[str | None, str]:
+    """Didox печатает первой страницей «штамп» подписей (кто, когда, статус) и протокол подписания.
+    Возвращает (штамп, текст документа без штампа); если штампа нет — (None, text)."""
+    if not text or not STAMP_START.match(text):
+        return None, text or ""
+    lines = text.splitlines()
+    for i, line in enumerate(lines[:120]):
+        if re.match(r"^\s*Номер и дата\b", line, re.I):
+            end = i + 1
+            if end < len(lines) and re.match(r"^\s*По\s+\S+.*№", lines[end]):
+                end += 1
+            return "\n".join(lines[:end]), "\n".join(lines[end:])
+    return None, text
+
+
+def didox_stamp(text: str) -> dict | None:
+    """Сведения штампа Didox: события (подписан / отказан / отменён) и ИНН (ПИНФЛ) подписантов.
+    Это отметка в печатной форме документа, а не проверка ЭЦП: подпись криптографически не проверяется."""
+    stamp, _ = split_didox_stamp(text)
+    if not stamp:
+        return None
+    events = [e.lower().replace("ё", "е") for e in STAMP_EVENT.findall(stamp)]
+    inns = list(dict.fromkeys(re.findall(r"(?:ИНН|ПИНФЛ)\s*:\s*(\d{14}|\d{9})\b", stamp)))
+    return {"events": events, "signer_inns": inns, "refused": "отказан" in events,
+            "cancelled": any(e in ("отменен", "отозван", "аннулирован") for e in events)}
+
+
+TITLE_RULES = [  # по заголовку документа (начало строки)
+    ("invoice", r"сч[её]т[\s-]*фактур|hisob[\s-]*faktura"),
+    ("bill", r"сч[её]т\b|hisob\b"),
+    ("reconciliation", r"акт\s+сверки|solishtirma"),
+    ("reimbursement", r"акт\s+на\s+возмещени|возмещени"),
+    ("act_services", r"акт\s+(?:об\s+)?оказан|отч[её]т\b.{0,40}оказан|xizmatlar\s+ko'rsatilganligi"),
+    ("act_works", r"акт\s+(?:при[её]мки\s+)?выполненных|bajarilgan\s+ishlar"),
+    ("acceptance_act", r"акт\s+при[её]ма"),
+    ("supplement", r"дополнительное\s+соглашение|доп\.?\s*соглашение|qo'shimcha\s+kelishuv"),
+    ("specification", r"спецификаци|spetsifikatsiya"),
+    ("waybill", r"(?:товарно-транспортная\s+)?накладная|yuk\s+xati"),
+    ("payment", r"плат[её]жное\s+поручение|to'lov\s+topshiriqnomasi"),
+    ("letter", r"уведомлени|извещени|письмо|уважаем|руководителю|xat\b|bildirishnoma"),
+    ("contract", r"договор\b|договор\s+(?:№|n)|контракт\b|shartnoma\b"),
+]
+
+
+def _title_kind(body: str) -> str | None:
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()][:8]
+    for i, line in enumerate(lines):
+        m = re.match(r"^((?:\w ){3,}\w)\b", line)  # «Д О Г О В О Р № 4»
+        if m:
+            line = m.group(1).replace(" ", "") + line[m.end():]
+        both = (line + " " + (lines[i + 1] if i + 1 < len(lines) else "")).lower()
+        for kind, rx in TITLE_RULES:
+            if re.match(rx, both):
+                return kind
+    return None
+
+
 def classify(text: str, filename: str = "") -> str:
-    t = (filename + " " + (text or "")[:3000]).lower()
+    _, body = split_didox_stamp(text or "")
+    kind = _title_kind(body)
+    if kind:
+        return kind
+    t = (filename + " " + body[:3000]).lower()
     rules = [
         ("supplement", ["дополнительное соглашение", "доп. соглашение", "допсоглашение", "qo'shimcha kelishuv",
                         "дополнительное соглашение №"]),
@@ -64,7 +137,7 @@ def classify(text: str, filename: str = "") -> str:
         ("contract", ["договор", "контракт", "shartnoma"]),
     ]
     head = t[:600]
-    for kind, words in rules:  # сначала по заголовку
+    for kind, words in rules:  # сначала по началу документа
         if any(w in head for w in words):
             return kind
     for kind, words in rules:
@@ -81,6 +154,7 @@ def split_clauses(text: str) -> list[dict]:
     у каждого пункта есть и собственная категория по его тексту («own»)."""
     clauses: list[dict] = []
     appendix = False
+    top_dotted = None  # стиль нумерации разделов документа: «1.» или «1»
     for raw in (text or "").splitlines():
         line = raw.strip()
         if not line or re.fullmatch(r"\d{1,14}", line):  # номера страниц и штрих-коды колонтитулов
@@ -89,6 +163,12 @@ def split_clauses(text: str) -> list[dict]:
                 and any(c["number"] for c in clauses):
             appendix = True  # приложения (акты, правила) со своей нумерацией — не смешиваются с пунктами договора
         m = CLAUSE_START.match(line)
+        if m and "." not in m.group(1):
+            dotted = bool(re.match(r"^\s*\d{1,2}\.", line))
+            if top_dotted is None:
+                top_dotted = dotted
+            elif top_dotted and not dotted:
+                m = None  # разделы «2.», а строка «1 Этикетки шт 6 000 …» — строка таблицы внутри пункта
         if m and not re.match(r"^\d{1,2}\.\d{1,2}\.\d{2,4}", line):  # не дата
             number, rest = m.group(1), m.group(2)
             is_section = "." not in number and (rest.isupper() or len(rest) < 70)
@@ -163,9 +243,15 @@ def _ev(c: dict | None, m) -> dict | None:
 
 
 SELLER_WORDS = ("исполнител", "поставщик", "продав", "подрядчик", "арендодател", "субарендодател", "лизингодател", "ссудодател",
+                "лицензиар",
                 "bajaruvchi", "yetkazib beruvchi", "sotuvchi", "ijaraga beruvchi")
-BUYER_WORDS = ("заказчик", "покупател", "арендатор", "субарендатор", "лизингополучател", "ссудополучател",
+BUYER_WORDS = ("заказчик", "покупател", "арендатор", "субарендатор", "лизингополучател", "ссудополучател", "лицензиат",
+               "пользовател",
                "buyurtmachi", "xaridor", "ijarachi")
+
+
+# только как прямое наименование стороны («именуемое в дальнейшем «Банк»»): рядом с ИНН слово «банк» — это реквизиты
+NAMED_SELLER_WORDS = ("банк",)
 
 
 def _role_near(text: str, start: int, end: int) -> str | None:
@@ -205,7 +291,7 @@ def find_inns(text: str) -> list[dict]:
 
 
 def _name_core(name: str | None) -> str | None:
-    """«ООО "Get tickets"» → «get tickets» (без организационно-правовой формы и кавычек)."""
+    """«ООО "Alfa Servis"» → «alfa servis» (без организационно-правовой формы и кавычек)."""
     t = re.sub(r"[«»\"'“”„`]", " ", (name or "").lower())
     t = re.sub(r"\b(ооо|ип|ао|ак|чп|оао|зао|ук|mchj|xk|aj|chp|qk|llc|ltd|ип ооо|ип ооо)\b", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
@@ -213,7 +299,7 @@ def _name_core(name: str | None) -> str | None:
 
 
 def role_by_name(text: str, name: str | None) -> str | None:
-    """Роль организации по её наименованию в преамбуле договора: «Исполнитель ООО «Get tickets»…»
+    """Роль организации по её наименованию в преамбуле договора: «Исполнитель ООО «Alfa Servis»…»
     или «ООО «…», именуемое в дальнейшем «Покупатель»»."""
     core = _name_core(name)
     if not core:
@@ -225,7 +311,7 @@ def role_by_name(text: str, name: str | None) -> str | None:
         mm = re.search(r"именуем\w*\s+в\s+дальнейшем\s+[«\"]?(\w+)", after)
         if mm:
             w = mm.group(1)
-            if w.startswith(SELLER_WORDS):
+            if w.startswith(SELLER_WORDS + NAMED_SELLER_WORDS):
                 return "seller"
             if w.startswith(BUYER_WORDS):
                 return "buyer"
@@ -263,7 +349,10 @@ def amount_words_mismatches(clauses: list[dict]) -> list[dict]:
     return out
 
 
-def parse_contract(text: str, own_inn: str | None = None, own_name: str | None = None) -> dict:
+def parse_contract(text: str, own_inn: str | None = None, own_name: str | None = None, own_aliases: list | None = None,
+                   counterparty_name: str | None = None) -> dict:
+    """own_aliases — другие наименования организации (например, из Didox: «... MCHJ»); counterparty_name — наименование
+    контрагента: если роль организации по её наименованию не найдена, она противоположна роли контрагента."""
     clauses = split_clauses(text)
     flat = (text or "")[:6000]
     res: dict = {"evidence": {}, "warnings": []}
@@ -297,7 +386,11 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
     others = [x for x in inns if x["inn"] != own_inn]
     if own_inn:
         own = next((x for x in inns if x["inn"] == own_inn), None)
-        role = role_by_name(text, own_name) or (own["role"] if own else None)
+        role = next((r for r in (role_by_name(text, n) for n in [own_name, *(own_aliases or [])]) if r), None) \
+            or (own["role"] if own else None)
+        if not role and counterparty_name:
+            cp_role = role_by_name(text, counterparty_name)
+            role = {"seller": "buyer", "buyer": "seller"}.get(cp_role)
         if not role and others and others[0]["role"]:
             role = "buyer" if others[0]["role"] == "seller" else "seller"
         if not own:
@@ -322,15 +415,19 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
     if subj_clause:
         res["subject"] = subj_clause["text"][:1000]
         ev["subject"] = _ev(subj_clause, None)
+    def subject_kind(t: str) -> str | None:
+        if re.search(r"оказ\w* .{0,40}услуг|услуг\w* .{0,30}оказ|xizmat|в\s+(?:суб)?аренду|арендн\w+\s+плат", t):
+            return "services"
+        if re.search(r"выполн\w* .{0,40}работ|подряд", t):
+            return "works"
+        if re.search(r"постав\w* .{0,60}(?:товар|продукци)|постав\w*\s+и\s+передать|купли-продажи|поставщик обязуется передать"
+                     r"|поставк|обязуется\s+(?:передать|продать)\b.{0,60}(?:товар|продукци)", t):
+            return "goods"
+        return None
+
+    # сначала по пункту о предмете (в остальном тексте «услуги» встречаются и в договорах поставки), затем по всему тексту
     low = (text or "").lower()
-    if re.search(r"оказ\w* .{0,40}услуг|услуг\w* .{0,30}оказ|xizmat|в\s+(?:суб)?аренду|арендн\w+\s+плат", low):
-        st = "services"
-    elif re.search(r"выполн\w* .{0,40}работ|подряд", low):
-        st = "works"
-    elif re.search(r"постав\w* .{0,40}товар|купли-продажи|поставщик обязуется передать|поставк", low):
-        st = "goods"
-    else:
-        st = "other"
+    st = subject_kind((res.get("subject") or "").lower()) or subject_kind(low) or "other"
     res["subject_type"] = st
 
     # Сумма и тип суммы
@@ -342,6 +439,14 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
         res["currency"] = {"долл": "USD", "usd": "USD", "$": "USD", "евро": "EUR", "eur": "EUR", "€": "EUR",
                            "руб": "RUB", "rub": "RUB"}.get(cur, "UZS")
         ev["amount"] = _ev(c, m)
+    else:  # сумма только прописью: «Общая сумма Договора составляет: Пять миллионов … сум»
+        m, c = _find(clauses, r"(?:общая\s+)?(?:сумма|стоимость)\s+договора[^.]{0,40}?(?:составляет|составит|равна)\s*:?\s*"
+                     r"([а-яё ]{4,200}?)\s+(?:сум|сўм|узбекских\s+сум)", ("price", "payment"))
+        value = ru_words_to_int(m.group(1)) if m else None
+        if value and value >= 1000:
+            res["amount"], res["currency"] = float(value), "UZS"
+            ev["amount"] = _ev(c, m)
+            res["warnings"].append(f"Сумма договора указана только прописью — распознана как {fmt_num(value)} сум, проверьте.")
     m, c = _find(main, r"(?:ежемесячн\w+\s+)?(?:арендн\w+|абонентск\w+)\s+плат\w*[^;]{0,120}?составляет\s+" + NUM, ("price", "payment"))
     if m:
         res["monthly_amount"] = to_number(m.group(1))
@@ -627,7 +732,7 @@ def mentions(text: str, number: str | None) -> bool:
     return re.search(r"(?:№|n|no|#|\s)\s*" + n + r"(?![\w/])", " " + text, re.I) is not None
 
 
-__all__ = ["classify", "split_clauses", "parse_contract", "parse_supplement", "parse_primary", "parse_esf_json",
+__all__ = ["classify", "didox_stamp", "split_didox_stamp", "DOC_KIND_TITLES", "split_clauses", "parse_contract", "parse_supplement", "parse_primary", "parse_esf_json",
            "parse_esf_text", "find_inns", "same_number", "mentions", "digits", "date"]
 
 

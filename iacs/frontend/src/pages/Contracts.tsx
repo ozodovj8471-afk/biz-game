@@ -56,9 +56,9 @@ export function ContractForm({ open, initial, onClose, onSaved }: { open: boolea
           <DropUpload accept=".pdf,.docx,.txt,.jpg,.jpeg,.png,.tif,.tiff" onFile={onFile}
             hint="PDF, DOCX, скан (OCR: русский, узбекский, английский). Поля будут заполнены автоматически — проверьте их перед сохранением." />
           {analysis && (
-            <Alert style={{ marginTop: 12 }} type={analysis.warning || analysis.fields?.warnings?.length ? "warning" : "success"} showIcon
-              message={`Распознано: ${analysis.doc_type === "contract" ? "договор" : analysis.doc_type} · метод извлечения: ${analysis.file.extraction_method}`}
-              description={<>{analysis.warning}
+            <Alert style={{ marginTop: 12 }} type={analysis.warning || analysis.type_warning || analysis.fields?.warnings?.length ? "warning" : "success"} showIcon
+              message={`Распознано: ${analysis.doc_type_title || analysis.doc_type} · метод извлечения: ${analysis.file.extraction_method}`}
+              description={<>{analysis.type_warning && <div>{analysis.type_warning}</div>}{analysis.warning}
                 {(analysis.fields?.warnings || []).map((w: string, i: number) => <div key={i}>{w}</div>)}
                 {analysis.extraction_error && <div>Ошибка извлечения: {analysis.extraction_error}</div>}</>} />
           )}
@@ -131,7 +131,9 @@ export function Contracts() {
       <Table<any> rowKey="id" loading={loading} dataSource={data || []}
         onRow={(r) => ({ onClick: () => nav(`/contracts/${r.id}`), className: "clickable" })}
         columns={[
-          { title: "Договор", render: (_, r) => <b>№ {r.number} от {fmtDate(r.date)}</b> },
+          { title: "Договор", render: (_, r) => <><b>№ {r.number} от {fmtDate(r.date)}</b>
+            {r.status === "draft" && <Tag color="orange" style={{ marginLeft: 6 }}>Проект</Tag>}
+            {r.status === "terminated" && <Tag style={{ marginLeft: 6 }}>расторгнут</Tag>}</> },
           { title: "Контрагент", render: (_, r) => <>{r.counterparty_name}<div style={{ fontSize: 12, color: "#888" }}>ИНН {r.counterparty_inn}</div></> },
           { title: "Предмет", dataIndex: "subject", ellipsis: true },
           { title: "Сумма (действующая)", align: "right", render: (_, r) => r.amount_type === "no_amount" || r.amount_type === "by_fact" ? <Tag>без суммы</Tag> : fmtMoney(r.effective_amount, r.currency) },
@@ -188,6 +190,14 @@ export function ContractCard() {
         {can("write") && <Button icon={<EditOutlined />} onClick={() => setEdit(true)}>Изменить</Button>}
         {can("archive") && <ArchiveButton url={`/contracts/${id}/archive`} archived={!!c.archived_at} onDone={reload} />}
       </>} />
+      {c.status === "draft" && (
+        <Alert style={{ marginBottom: 16 }} type="warning" showIcon message="Договор в статусе «Проект» — не подтверждён"
+          description={<>{(c.extracted?.warnings || []).map((w: string, i: number) => <div key={i}>{w}</div>)}
+            <div>Проверьте поля по файлу договора. До подтверждения ЭСФ по этому договору получают предупреждение.</div></>}
+          action={can("write") && <Button type="primary" onClick={async () => {
+            try { await api.post(`/contracts/${id}/confirm`); message.success("Договор подтверждён"); reload(); } catch (e) { showErr(e); }
+          }}>Подтвердить договор</Button>} />
+      )}
       <Card size="small" style={{ marginBottom: 16 }}>
         <KV items={[
           ["Контрагент", data.counterparty ? <Link to={`/counterparties/${data.counterparty.id}`}>{data.counterparty.name} (ИНН {data.counterparty.inn})</Link> : "—"],

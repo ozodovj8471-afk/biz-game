@@ -10,9 +10,9 @@ from sqlalchemy.orm import selectinload
 from app.api.common import archive, clean, restore, to_dict
 from app.core import audit
 from app.core.deps import OrgContext, org_reader, org_writer
-from app.models import (CONTRACT_AMOUNT_TYPES, Contract, ContractClause, ContractRedaction, ContractTermChange, Counterparty,
+from app.models import (CONTRACT_AMOUNT_TYPES, Contract, ContractRedaction, ContractTermChange, Counterparty,
                         Invoice, Payment, PrimaryDocument, Specification, SpecificationItem, StoredFile, Supplement)
-from app.services import linking, parsing
+from app.services import contract_store, linking
 from app.services.contract_analysis import analyze_contract, diff_texts
 from app.services.norms import NormBook
 from app.services.terms import FIELD_TITLES, contract_label, effective_terms, record_supplement_changes
@@ -71,19 +71,7 @@ def _check(d: dict):
         raise HTTPException(400, "Срок действия не может заканчиваться раньше даты договора")
 
 
-def _load_text(ctx, c: Contract):
-    if c.file_id:
-        f = ctx.get(StoredFile, c.file_id)
-        c.text = f.extracted_text
-    if c.text:
-        for old in list(c.clauses):
-            ctx.db.delete(old)
-        ctx.db.flush()
-        for i, cl in enumerate(parsing.split_clauses(c.text)):
-            ctx.db.add(ContractClause(contract_id=c.id, position=i, number=cl["number"], title=cl.get("title"),
-                                      text=cl["text"][:20000], category=cl["category"]))
-        # ссылки «условие → пункт договора» сервер определяет сам по тексту (используются в заключениях)
-        c.extracted = {**(c.extracted or {}), "evidence": parsing.parse_contract(c.text, ctx.org.inn, ctx.org.name).get("evidence", {})}
+_load_text = contract_store.load_text
 
 
 @router.get("/contracts")
@@ -121,20 +109,22 @@ def create_contract(data: ContractIn, ctx: OrgContext = Depends(org_writer)):
     d["counterparty_id"] = cp_id
     if d.get("file_id"):
         ctx.get(StoredFile, d["file_id"])
-    c = Contract(organization_id=ctx.org_id, created_by=ctx.user.id, **d)
-    ctx.db.add(c)
-    ctx.db.flush()
-    _load_text(ctx, c)
-    if c.text:
-        ctx.db.add(ContractRedaction(organization_id=ctx.org_id, contract_id=c.id, label="Первоначальная редакция",
-                                     file_id=c.file_id, text=c.text, created_by=ctx.user.id))
-    audit.log(ctx, "create", "contract", c.id, contract_label(c),
-              audit.snapshot(c, ["number", "date", "counterparty_id", "amount", "amount_type", "currency", "valid_to", "subject_type"]))
-    ctx.db.flush()
-    ctx.db.refresh(c)
-    c.analysis = analyze_contract(c, ctx.org, c.counterparty, book=NormBook(ctx.db))
+    c = contract_store.create_contract(ctx, d)
     ctx.db.commit()
     return {"id": c.id}
+
+
+@router.post("/contracts/{cid}/confirm")
+def confirm_contract(cid: int, ctx: OrgContext = Depends(org_writer)):
+    """Бухгалтер проверил поля договора-проекта (например, импортированного из Didox) и подтверждает его."""
+    c = ctx.get(Contract, cid)
+    if c.status != "draft":
+        raise HTTPException(400, "Подтвердить можно только договор в статусе «Проект»")
+    _check({"amount_type": c.amount_type, "direction": c.direction, "valid_to": c.valid_to, "date": c.date})
+    ch = audit.apply_changes(c, {"status": "active"})
+    audit.log(ctx, "update", "contract", c.id, contract_label(c), ch, details="Договор подтверждён бухгалтером")
+    ctx.db.commit()
+    return {"id": c.id, "status": c.status}
 
 
 @router.put("/contracts/{cid}")

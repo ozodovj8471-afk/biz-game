@@ -18,9 +18,19 @@ router = APIRouter(prefix="/files", tags=["files"])
 
 
 def analyze_text(ctx, text: str, filename: str, kind: str | None, data=None) -> dict:
-    kind = kind or parsing.classify(text, filename)
+    guess = parsing.classify(text, filename)
+    kind = kind or guess
     own = ctx.org.inn
-    out: dict = {"doc_type": kind}
+    out: dict = {"doc_type": kind, "doc_type_title": parsing.DOC_KIND_TITLES.get(kind, kind)}
+    if guess != kind and guess != "unknown":
+        out["type_warning"] = (f"По заголовку документ похож на «{parsing.DOC_KIND_TITLES.get(guess, guess)}», "
+                               f"а не на «{parsing.DOC_KIND_TITLES.get(kind, kind)}». Проверьте, тот ли файл загружен.")
+    stamp = parsing.didox_stamp(text)
+    if stamp:
+        out["didox_stamp"] = stamp
+        if stamp["refused"] or stamp["cancelled"]:
+            out["type_warning"] = ((out.get("type_warning") or "") + " По штампу Didox документ "
+                                   + ("отказан" if stamp["refused"] else "отменён") + " — проверьте, действует ли он.").strip()
     if kind == "contract":
         p = parsing.parse_contract(text, own, ctx.org.name)
         p.pop("clauses", None)
