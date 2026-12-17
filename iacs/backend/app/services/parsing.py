@@ -359,7 +359,7 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
     ev = res["evidence"]
 
     # Номер и дата: «Договор № N от ДАТА», протокол подписания Didox («По договору № N от ДАТА»), «Дата подписания: ДАТА»
-    num_rx = r"(?:договор|контракт|shartnoma)[а-я]*\s*(?:№|n|no\.?|#)\s*([\w\-/.]+)"
+    num_rx = r"(?:договор|контракт|shartnoma)[а-я]*(?:\s+[а-яё]+){0,3}?\s*(?:№|n|no\.?|#)\s*([\w\-/.]+)"
     m = re.search(num_rx + r"\s+от\s+" + DATE_RX, flat, re.I)
     if m:
         res["number"], res["date"] = m.group(1).strip("."), to_date(m.group(2))

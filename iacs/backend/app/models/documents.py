@@ -136,6 +136,7 @@ class Specification(Base, OrgMixin, TimestampMixin, ArchiveMixin):
     currency: Mapped[str] = mapped_column(String(3), default="UZS")
     total_amount: Mapped[float | None] = mapped_column(Money)
     delivery_date: Mapped[dt.date | None] = mapped_column()
+    prices_include_vat: Mapped[bool | None] = mapped_column(Boolean)  # None — не указано
     file_id: Mapped[int | None] = mapped_column(ForeignKey("stored_files.id"))
     items: Mapped[list["SpecificationItem"]] = relationship(back_populates="specification", cascade="all, delete-orphan")
 

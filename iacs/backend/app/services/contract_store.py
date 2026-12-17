@@ -28,6 +28,24 @@ def load_text(ctx, c: Contract):
         c.extracted = {**(c.extracted or {}), "evidence": parsing.parse_contract(c.text, ctx.org.inn, ctx.org.name).get("evidence", {})}
 
 
+def scan_prices(ctx, c: Contract) -> dict | None:
+    """Таблицы цен в файле договора (или в тексте, если файла нет); результат сохраняется в extracted["prices"]."""
+    from app.services import storage
+    from app.services.extraction import extract_tables
+    from app.services.price_items import find_prices
+
+    tables = []
+    if c.file_id:
+        f = ctx.get(StoredFile, c.file_id)
+        try:
+            tables = extract_tables(storage.read_bytes(f), f.original_name)
+        except OSError:
+            tables = []
+    found = find_prices(c.text or "", tables)
+    c.extracted = {**(c.extracted or {}), "prices": found}
+    return found
+
+
 def create_contract(ctx, d: dict, audit_details: str | None = None) -> Contract:
     """d — поля договора (counterparty_id уже определён). Сохраняет первоначальную редакцию, журнал и проверку договора."""
     c = Contract(organization_id=ctx.org_id, created_by=ctx.user.id, **d)
@@ -40,6 +58,7 @@ def create_contract(ctx, d: dict, audit_details: str | None = None) -> Contract:
     audit.log(ctx, "create", "contract", c.id, contract_label(c),
               audit.snapshot(c, ["number", "date", "counterparty_id", "amount", "amount_type", "currency", "valid_to", "subject_type",
                                  "status"]), details=audit_details)
+    scan_prices(ctx, c)
     ctx.db.flush()
     ctx.db.refresh(c)
     c.analysis = analyze_contract(c, ctx.org, c.counterparty, book=NormBook(ctx.db))

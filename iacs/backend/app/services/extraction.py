@@ -165,3 +165,27 @@ def pdf_first_page_text(data: bytes) -> str:
             return (pdf.pages[0].extract_text(x_tolerance=1.5) or "") if pdf.pages else ""
     except Exception:
         return ""
+
+
+def extract_tables(data: bytes, filename: str) -> list[dict]:
+    """Таблицы документа с восстановленными ячейками: [{"page": N, "rows": [[ячейка, ...], ...]}]. PDF — по линиям таблицы
+    (pdfplumber), DOCX — таблицы документа. Сканы без текстового слоя таблиц не дают."""
+    name = (filename or "").lower()
+    out: list[dict] = []
+    try:
+        if name.endswith(".pdf") or data[:4] == b"%PDF":
+            import pdfplumber
+
+            with pdfplumber.open(io.BytesIO(data)) as pdf:
+                for i, page in enumerate(pdf.pages[:60], 1):
+                    for t in page.extract_tables():
+                        out.append({"page": i, "rows": [[re.sub(r"\s+", " ", c or "").strip() for c in r] for r in t]})
+        elif name.endswith(".docx"):
+            import docx
+
+            d = docx.Document(io.BytesIO(data))
+            for t in d.tables:
+                out.append({"page": None, "rows": [[c.text.strip() for c in r.cells] for r in t.rows]})
+    except Exception:
+        log.exception("table extraction failed")
+    return out

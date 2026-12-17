@@ -170,6 +170,15 @@ def monthly_schedule(cid: int, ctx: OrgContext = Depends(org_reader)):
     return {"months": months, "vat_included": c.vat_included}
 
 
+@router.post("/contracts/{cid}/prices/scan")
+def scan_contract_prices(cid: int, ctx: OrgContext = Depends(org_writer)):
+    """Повторный поиск таблиц цен в файле договора. Спецификацию по найденным ценам создаёт бухгалтер."""
+    c = ctx.get(Contract, cid)
+    found = contract_store.scan_prices(ctx, c)
+    ctx.db.commit()
+    return {"prices": found}
+
+
 @router.post("/contracts/{cid}/confirm")
 def confirm_contract(cid: int, ctx: OrgContext = Depends(org_writer)):
     """Бухгалтер проверил поля договора-проекта (например, импортированного из Didox) и подтверждает его."""
@@ -195,6 +204,7 @@ def update_contract(cid: int, data: ContractIn, ctx: OrgContext = Depends(org_wr
     ch = audit.apply_changes(c, d)
     if file_changed:
         _load_text(ctx, c)
+        contract_store.scan_prices(ctx, c)
     if ch:
         audit.log(ctx, "update", "contract", c.id, contract_label(c), ch)
     ctx.db.commit()
@@ -408,6 +418,7 @@ class SpecIn(BaseModel):
     currency: str = "UZS"
     total_amount: float | None = None
     delivery_date: dt.date | None = None
+    prices_include_vat: bool | None = None
     file_id: int | None = None
     items: list[SpecItemIn] = []
 

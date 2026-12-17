@@ -560,7 +560,16 @@ class Checker:
             self.ok(3, "Дублей по номеру/дате/ИНН не найдено")
 
     def _check_spec_prices(self):
-        if not self.specs or self.no_lines:
+        if not self.specs:
+            prices = ((self.contract.extracted or {}).get("prices") or {}) if self.contract else {}
+            if prices.get("items"):
+                names = "; ".join(f"{i['name'][:50]} — {fmt(i['price'])}" for i in prices["items"][:5] if i.get("price"))
+                self.add(3, "info", "contract_prices_not_confirmed", "Цены из договора не оформлены спецификацией",
+                         f"В файле договора найдена таблица цен ({len(prices['items'])} поз.): {names or 'без цены за единицу'}. "
+                         "Цены ЭСФ с ней не сравнивались: спецификация в системе не создана.", doc=self.cdoc(),
+                         action="Открыть договор → «Спецификации» → проверить найденные цены и создать спецификацию.")
+            return
+        if self.no_lines:
             return
         inv = self.inv
         linked = set(self.db.scalars(select(InvoiceSpecificationLink.specification_id).where(InvoiceSpecificationLink.invoice_id == inv.id)))
@@ -577,8 +586,15 @@ class Checker:
                 not_found.append(it.name)
                 continue
             s, si = best
-            if si.price and it.price and abs(si.price - it.price) > max(self.tol, si.price * 0.005):
-                problems.append(f"«{it.name[:60]}»: цена в ЭСФ {fmt(it.price)}, в спецификации № {s.number} — {fmt(si.price)}")
+            if si.price and it.price:
+                # цена в ЭСФ — без НДС; в спецификации может быть указана с НДС
+                with_vat = round(it.price * (1 + (it.vat_rate or 0) / 100), 2)
+                cands = {True: [with_vat], False: [it.price]}.get(s.prices_include_vat, [it.price, with_vat])
+                if not any(abs(si.price - x) <= max(self.tol, si.price * 0.005) for x in cands):
+                    spec_vat = {True: " с НДС", False: " без НДС"}.get(s.prices_include_vat, "")
+                    problems.append(f"«{it.name[:60]}»: цена в ЭСФ {fmt(it.price)} без НДС"
+                                    + (f" ({fmt(with_vat)} с НДС {it.vat_rate:g}%)" if it.vat_rate else "")
+                                    + f", в спецификации № {s.number} — {fmt(si.price)}{spec_vat}")
             if si.quantity is not None and it.quantity is not None:
                 # накопленное количество по всем ЭСФ договора с тем же наименованием
                 prev_qty = 0.0

@@ -85,6 +85,12 @@ async def upload_and_analyze(file: UploadFile = File(...), kind: str | None = Fo
     else:
         parsed_data = json.loads(f.extracted_text) if f.extraction_method == "json" else None
     out = analyze_text(ctx, f.extracted_text or "", f.original_name, kind, parsed_data)
+    if out["doc_type"] in ("specification", "contract", "supplement"):
+        # таблица цен (спецификация, приложение, п. «Наименование и цена товара») — предложение для формы спецификации
+        from app.services.extraction import extract_tables
+        from app.services.price_items import find_prices
+
+        out["prices"] = find_prices(f.extracted_text or "", extract_tables(data, f.original_name))
     f.doc_type_guess = out["doc_type"]
     if not duplicate:
         audit.log(ctx, "upload", "file", f.id, f.original_name, {"sha256": [None, f.sha256]},

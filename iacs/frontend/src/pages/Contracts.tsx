@@ -7,6 +7,7 @@ import { api, openFile, showErr } from "../api";
 import { ArchiveButton, DropUpload, FindingsTable, KV, PageTitle, formData, useLoad } from "../components/common";
 import { DIRECTIONS, fmtDate, fmtDateTime, fmtMoney, StatusTag, toIso } from "../utils";
 import { useAuth } from "../auth";
+import { SPEC_ITEM_COLUMNS, SpecForm, vatTag } from "./Specifications";
 
 const DATE_FIELDS = ["date", "valid_from", "valid_to"];
 
@@ -260,11 +261,13 @@ export function ContractCard() {
                   { title: "Было", dataIndex: "old_value" }, { title: "Стало", dataIndex: "new_value" }]} />
             </>) },
           { key: "spec", label: `Спецификации (${data.specifications.length})`, children: (
-            <Table<any> size="small" rowKey="id" dataSource={data.specifications} pagination={false}
-              expandable={{ expandedRowRender: (s) => (
-                <Table<any> size="small" rowKey="id" pagination={false} dataSource={s.items} columns={[{ title: "Наименование", dataIndex: "name" }, { title: "Ед.", dataIndex: "unit" },
-                  { title: "Кол-во", dataIndex: "quantity" }, { title: "Цена", dataIndex: "price", render: (v) => fmtMoney(v) }, { title: "Сумма", dataIndex: "amount", render: (v) => fmtMoney(v) }]} />) }}
-              columns={[{ title: "Спецификация", render: (_, r) => `№ ${r.number} от ${fmtDate(r.date)}` }, { title: "Сумма", dataIndex: "total_amount", render: (v, r) => fmtMoney(v, r.currency) }, { title: "Срок поставки", dataIndex: "delivery_date", render: fmtDate }]} />) },
+            <>
+              <ContractPrices c={c} hasSpecs={data.specifications.length > 0} canWrite={can("write")} onChanged={reload} />
+              <Table<any> size="small" rowKey="id" dataSource={data.specifications} pagination={false}
+                expandable={{ expandedRowRender: (s) => <Table<any> size="small" rowKey="id" pagination={false} dataSource={s.items} columns={SPEC_ITEM_COLUMNS} /> }}
+                columns={[{ title: "Спецификация", render: (_, r) => <>№ {r.number} от {fmtDate(r.date)} {vatTag(r.prices_include_vat)}</> },
+                  { title: "Сумма", dataIndex: "total_amount", render: (v, r) => fmtMoney(v, r.currency) }, { title: "Срок поставки", dataIndex: "delivery_date", render: fmtDate }]} />
+            </>) },
           { key: "red", label: `Редакции (${data.redactions.length})`, children: (
             <>
               <Space style={{ marginBottom: 12 }}>
@@ -295,6 +298,39 @@ export function ContractCard() {
       <ContractForm open={edit} initial={{ ...c, counterparty_id: c.counterparty_id }} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); reload(); }} />
       <RedactionModal open={redOpen} contractId={Number(id)} onClose={() => setRedOpen(false)} onDone={() => { setRedOpen(false); reload(); }} />
     </>
+  );
+}
+
+/** Цены, найденные в таблицах файла договора: предложение создать спецификацию (сохраняет бухгалтер после проверки). */
+function ContractPrices({ c, hasSpecs, canWrite, onChanged }: { c: any; hasSpecs: boolean; canWrite: boolean; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const p = c.extracted?.prices;
+  const rescan = async () => {
+    setBusy(true);
+    try {
+      const r = (await api.post(`/contracts/${c.id}/prices/scan`)).data;
+      message.info(r.prices?.items?.length ? `Найдено позиций: ${r.prices.items.length}` : "Таблица цен в договоре не найдена");
+      onChanged();
+    } catch (e) { showErr(e); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{ marginBottom: 12 }}>
+      {p?.items?.length ? (
+        <Alert type={hasSpecs ? "info" : "warning"} showIcon style={{ marginBottom: 8 }}
+          message={`В договоре найдена таблица цен: ${p.items.length} поз. (${p.sources}${p.prices_include_vat === true ? ", цены с НДС" : p.prices_include_vat === false ? ", цены без НДС" : ""})`}
+          description={<>
+            <Table<any> size="small" rowKey={(r) => r.name + r.price} pagination={false} dataSource={p.items} columns={SPEC_ITEM_COLUMNS.slice(0, 5)} />
+            {!hasSpecs && <div style={{ marginTop: 8 }}>Пока спецификация не создана, цены ЭСФ с договором не сравниваются.</div>}
+          </>}
+          action={canWrite && <Button type="primary" onClick={() => setOpen(true)}>Создать спецификацию</Button>} />
+      ) : null}
+      {canWrite && c.file_id && <Button size="small" loading={busy} onClick={rescan}>Найти цены в файле договора</Button>}
+      <SpecForm open={open} onClose={() => setOpen(false)} onSaved={() => { setOpen(false); onChanged(); }}
+        note="Позиции взяты из таблицы договора — проверьте наименования, количество, цены и признак НДС перед сохранением."
+        initial={{ contract_id: c.id, number: "Цены договора", date: c.date, currency: c.currency, file_id: c.file_id,
+          prices_include_vat: p?.prices_include_vat, items: p?.items }} />
+    </div>
   );
 }
 
