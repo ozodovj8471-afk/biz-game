@@ -1,0 +1,476 @@
+"""Правила извлечения данных из текста документов.
+
+Каждое извлечённое значение сопровождается «доказательством» — номером пункта и фрагментом текста,
+чтобы бухгалтер видел, откуда взято значение. Результат — всегда предложение: в карточку документа
+данные попадают только после подтверждения пользователем.
+"""
+import re
+from datetime import date
+
+from app.services.normalize import digits, norm_inn, to_date, to_number
+
+NUM = r"(\d{1,3}(?:[ \u00a0'.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+DATE_RX = r"(\d{1,2}[./]\d{1,2}[./]\d{2,4}|[«\"]?\d{1,2}[»\"]?\s+[а-яё]+\s+\d{4}|\d{4}-\d{2}-\d{2})"
+CUR_RX = r"(сум|сўм|so'm|uzs|долл|usd|\$|евро|eur|€|руб|rub)"
+
+CLAUSE_CATEGORIES = [
+    ("subject", ["предмет", "predmet", "shartnoma predmeti"]),
+    ("price", ["цена", "стоимость", "сумма договора", "summa", "narx"]),
+    ("payment", ["оплат", "расчет", "расчёт", "to'lov", "платеж", "платёж"]),
+    ("delivery", ["поставк", "отгрузк", "доставк", "yetkazib"]),
+    ("acceptance", ["приемк", "приёмк", "сдачи", "приема", "приёма", "акт", "qabul"]),
+    ("obligations", ["обязанност", "права и обязанност", "majburiyat"]),
+    ("liability", ["ответственност", "штраф", "неустойк", "пен", "javobgarlik"]),
+    ("force_majeure", ["форс", "непреодолим"]),
+    ("disputes", ["спор", "арбитраж", "низо"]),
+    ("term", ["срок действия", "действия договора", "amal qilish"]),
+    ("termination", ["расторжен", "прекращен", "bekor qilish"]),
+    ("requisites", ["реквизит", "адреса", "rekvizit"]),
+    ("other", ["прочие", "заключительн", "особые"]),
+]
+
+CLAUSE_START = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+(.+)$")
+
+
+def classify(text: str, filename: str = "") -> str:
+    t = (filename + " " + (text or "")[:3000]).lower()
+    rules = [
+        ("supplement", ["дополнительное соглашение", "доп. соглашение", "допсоглашение", "qo'shimcha kelishuv",
+                        "дополнительное соглашение №"]),
+        ("specification", ["спецификация", "spetsifikatsiya", "приложение № 1 к договору"]),
+        ("invoice", ["счет-фактура", "счёт-фактура", "hisob-faktura", "facturano", "facturaid", "\"products\""]),
+        ("act_services", ["акт оказанных услуг", "акт об оказании услуг", "xizmatlar ko'rsatilganligi"]),
+        ("act_works", ["акт выполненных работ", "акт приемки выполненных работ", "bajarilgan ishlar"]),
+        ("waybill", ["накладная", "товарно-транспортная", "yuk xati"]),
+        ("acceptance_act", ["акт приема-передачи", "акт приёма-передачи"]),
+        ("payment", ["платежное поручение", "платёжное поручение", "to'lov topshiriqnomasi"]),
+        ("contract", ["договор", "контракт", "shartnoma"]),
+    ]
+    head = t[:600]
+    for kind, words in rules:  # сначала по заголовку
+        if any(w in head for w in words):
+            return kind
+    for kind, words in rules:
+        if any(w in t for w in words):
+            return kind
+    return "unknown"
+
+
+# ------------------------------------------------------------------ пункты договора
+
+
+def split_clauses(text: str) -> list[dict]:
+    """Разбивает текст на пункты по нумерации «1.», «2.3.», «4.1.2». Раздел наследует категорию заголовка."""
+    clauses: list[dict] = []
+    section_cat = "other"
+    section_title = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = CLAUSE_START.match(line)
+        if m and not re.match(r"^\d{1,2}\.\d{1,2}\.\d{2,4}", line):  # не дата
+            number, rest = m.group(1), m.group(2)
+            is_section = "." not in number and (rest.isupper() or len(rest) < 70)
+            cat = categorize(rest)
+            if is_section:
+                section_cat = cat if cat != "other" else categorize(rest, default="other")
+                section_title = rest.strip()
+                clauses.append({"number": number, "title": section_title, "text": rest, "category": section_cat})
+            else:
+                own = categorize(rest)
+                # подпункт об оплате внутри раздела «Стоимость» относим к оплате
+                category = own if (section_cat in ("price", "other") and own == "payment") else (
+                    section_cat if section_cat != "other" else own)
+                clauses.append({"number": number, "title": section_title, "text": rest, "category": category})
+        elif clauses:
+            clauses[-1]["text"] += " " + line
+        else:
+            clauses.append({"number": None, "title": "Преамбула", "text": line, "category": "preamble"})
+    # склеить преамбулу
+    merged: list[dict] = []
+    for c in clauses:
+        if merged and c["number"] is None and merged[-1]["number"] is None:
+            merged[-1]["text"] += " " + c["text"]
+        else:
+            merged.append(c)
+    return merged
+
+
+def categorize(s: str, default: str = "other") -> str:
+    t = s.lower()
+    for cat, words in CLAUSE_CATEGORIES:
+        if any(w in t for w in words):
+            return cat
+    return default
+
+
+def _find(clauses: list[dict], pattern: str, cats: tuple[str, ...] | None = None, flags=re.I):
+    rx = re.compile(pattern, flags)
+    ordered = sorted(clauses, key=lambda c: 0 if cats and c["category"] in cats else 1)
+    for c in ordered:
+        m = rx.search(c["text"])
+        if m:
+            return m, c
+    return None, None
+
+
+def _ev(c: dict | None, m) -> dict | None:
+    if not c:
+        return None
+    s = c["text"]
+    start = max(0, m.start() - 60) if m else 0
+    return {"clause": c["number"] or c.get("title") or "преамбула",
+            "text": s[start: (m.end() + 80) if m else 200].strip()}
+
+
+SELLER_WORDS = ("исполнител", "поставщик", "продав", "подрядчик", "bajaruvchi", "yetkazib beruvchi", "sotuvchi")
+BUYER_WORDS = ("заказчик", "покупател", "buyurtmachi", "xaridor")
+
+
+def _role_near(text: str, start: int, end: int) -> str | None:
+    after = text[end: end + 160].lower()
+    m = re.search(r"именуем\w*\s+в\s+дальнейшем\s+[«\"]?(\w+)", after)
+    if m:
+        w = m.group(1)
+        if w.startswith(SELLER_WORDS):
+            return "seller"
+        if w.startswith(BUYER_WORDS):
+            return "buyer"
+    before = text[max(0, start - 200): start].lower()
+    pos = {w: before.rfind(w) for w in SELLER_WORDS + BUYER_WORDS}
+    w, p = max(pos.items(), key=lambda kv: kv[1])
+    if p < 0:
+        return None
+    return "seller" if w in SELLER_WORDS else "buyer"
+
+
+def find_inns(text: str) -> list[dict]:
+    out = []
+    for m in re.finditer(r"(?:инн|stir|tin|пинфл|жшшир)\s*[:№]?\s*(\d[\d ]{7,16}\d)", text or "", re.I):
+        inn = norm_inn(m.group(1))
+        if inn and inn not in [x["inn"] for x in out]:
+            role = _role_near(text, m.start(), m.end())
+            out.append({"inn": inn, "role": role})
+    return out
+
+
+def find_accounts(text: str) -> list[str]:
+    return list(dict.fromkeys(re.findall(r"(?<!\d)(\d{20})(?!\d)", (text or "").replace(" ", ""))))
+
+
+def parse_contract(text: str, own_inn: str | None = None) -> dict:
+    clauses = split_clauses(text)
+    flat = (text or "")[:4000]
+    res: dict = {"evidence": {}, "warnings": []}
+    ev = res["evidence"]
+
+    m = re.search(r"(?:договор|контракт|shartnoma)[а-я]*\s*(?:№|n|no\.?|#)\s*([\w\-/.]+)", flat, re.I)
+    if m:
+        res["number"] = m.group(1).strip(".")
+    m = re.search(DATE_RX, flat[:800], re.I)
+    if m:
+        res["date"] = to_date(m.group(1))
+
+    # Стороны и ИНН
+    inns = find_inns(text)
+    res["inns"] = inns
+    others = [x for x in inns if x["inn"] != own_inn]
+    if own_inn:
+        own = next((x for x in inns if x["inn"] == own_inn), None)
+        if not own:
+            res["warnings"].append("ИНН нашей организации в тексте договора не найден")
+        elif own["role"] == "seller":
+            res["direction"] = "sale"
+        else:
+            res["direction"] = "purchase"
+    if others:
+        res["counterparty_inn"] = others[0]["inn"]
+    res["bank_accounts"] = find_accounts(text)
+
+    # Предмет
+    subj_clause = next((c for c in clauses if c["category"] == "subject" and c["number"] and "." in c["number"]), None)
+    if subj_clause:
+        res["subject"] = subj_clause["text"][:1000]
+        ev["subject"] = _ev(subj_clause, None)
+    low = (text or "").lower()
+    if re.search(r"оказ\w* .{0,40}услуг|услуг\w* .{0,30}оказ|xizmat", low):
+        st = "services"
+    elif re.search(r"выполн\w* .{0,40}работ|подряд", low):
+        st = "works"
+    elif re.search(r"постав\w* .{0,40}товар|купли-продажи|поставщик обязуется передать|поставк", low):
+        st = "goods"
+    else:
+        st = "other"
+    res["subject_type"] = st
+
+    # Сумма и тип суммы
+    m, c = _find(clauses, r"(?:общая\s+)?(?:сумма|стоимость|цена)[^.]{0,80}?(?:составляет|составит|равна|:|—|-)\s*" + NUM
+                 + r"\s*(?:\([^)]*\)\s*)?" + CUR_RX + "?", ("price", "payment"))
+    if m:
+        res["amount"] = to_number(m.group(1))
+        cur = (m.group(2) or "").lower()
+        res["currency"] = {"долл": "USD", "usd": "USD", "$": "USD", "евро": "EUR", "eur": "EUR", "€": "EUR",
+                           "руб": "RUB", "rub": "RUB"}.get(cur, "UZS")
+        ev["amount"] = _ev(c, m)
+    if re.search(r"бессуммов|не является суммов|рамочн", low):
+        res["amount_type"] = "no_amount"
+    elif re.search(r"по факту (?:оказан|постав|выполн)|определяется (?:на основании|по) (?:акт|счет|счёт|спецификац|заявк)"
+                   r"|согласно (?:спецификациям|заявкам|счетам)", low) and not res.get("amount"):
+        res["amount_type"] = "by_fact"
+    elif res.get("amount") and re.search(r"не (?:более|превыша)\w*|предельн|лимит",
+                                         " ".join(c["text"] for c in clauses if c["category"] == "price").lower()):
+        res["amount_type"] = "ceiling"
+    else:
+        res["amount_type"] = "fixed" if res.get("amount") else "by_fact"
+    if re.search(r"(?:в том числе|включая|с учетом|с учётом)\s+ндс", low):
+        res["vat_included"] = True
+    elif re.search(r"без (?:учета |учёта )?ндс|ндс не облага", low):
+        res["vat_included"] = False
+    m = re.search(r"ндс\D{0,25}(\d{1,2})\s*%", low)
+    if m:
+        res["vat_rate"] = float(m.group(1))
+
+    # Срок действия
+    m, c = _find(clauses, r"(?:действует|действия|вступает в силу)[^.]{0,120}?(?:до|по)\s+" + DATE_RX, ("term", "other"))
+    if m:
+        res["valid_to"] = to_date(m.group(1))
+        ev["valid_to"] = _ev(c, m)
+    m, c = _find(clauses, r"(пролонгир\w*|продлева\w*\s+на\s+(?:каждый\s+)?(?:следующий|последующий)|автоматически продл\w*)",
+                 ("term", "other"))
+    res["auto_prolongation"] = bool(m)
+    if m:
+        ev["auto_prolongation"] = _ev(c, m)
+
+    # Оплата
+    pay = [c for c in clauses if c["category"] == "payment"]
+    if pay:
+        res["payment_terms"] = " ".join(f"{c['number'] or ''} {c['text']}" for c in pay)[:2000]
+        ev["payment_terms"] = _ev(pay[0], None)
+    m, c = _find(clauses, r"в течение\s+(\d{1,3})\s*(?:\([^)]*\)\s*)?(банковских|рабочих|календарных)?\s*дн", ("payment",))
+    if m and c and c["category"] == "payment":
+        res["payment_days"] = int(m.group(1))
+        ev["payment_days"] = _ev(c, m)
+    m, c = _find(clauses, r"(?:предоплат\w*|аванс\w*)[^.]{0,40}?(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:предоплат|аванс)", ("payment",))
+    if m:
+        res["prepayment_percent"] = float(m.group(1) or m.group(2))
+        ev["prepayment_percent"] = _ev(c, m)
+
+    for key, cat in (("delivery_terms", "delivery"), ("acceptance_terms", "acceptance"),
+                     ("liability_terms", "liability"), ("termination_terms", "termination")):
+        cl = [c for c in clauses if c["category"] == cat and c["number"] and "." in c["number"]]
+        if cl:
+            res[key] = " ".join(f"{c['number']} {c['text']}" for c in cl)[:3000]
+            ev[key] = _ev(cl[0], None)
+
+    # Требуемые документы
+    req = []
+    for code, rx in (("act_services", r"акт\w*\s+(?:об\s+)?оказан\w*\s+услуг"), ("act_works", r"акт\w*\s+выполненн\w*\s+работ"),
+                     ("waybill", r"накладн"), ("acceptance_act", r"акт\w*\s+при[её]ма-передачи"),
+                     ("specification", r"спецификац"), ("invoice", r"сч[её]т[а-я]*-фактур|эсф")):
+        if re.search(rx, low):
+            req.append(code)
+    if not any(x in req for x in ("act_services", "act_works", "waybill", "acceptance_act")):
+        if st == "services" and re.search(r"\bакт", low):
+            req.append("act_services")
+        elif st == "works" and re.search(r"\bакт", low):
+            req.append("act_works")
+    res["required_documents"] = req
+    res["clauses"] = clauses
+    return res
+
+
+# ------------------------------------------------------------------ доп. соглашение
+
+
+def parse_supplement(text: str) -> dict:
+    low = (text or "").lower()
+    res: dict = {"evidence": {}, "changes": []}
+    m = re.search(r"(?:дополнительное соглашение|доп\.?\s*соглашение)\s*(?:№|n)\s*([\w\-/.]+)", low)
+    if m:
+        res["number"] = m.group(1).strip(".")
+    m = re.search(r"к\s+(?:договору|контракту)\s*(?:№|n)\s*([\w\-/.]+)(?:\s+от\s+" + DATE_RX + ")?", low)
+    if m:
+        res["contract_number"] = m.group(1).strip(".")
+        if m.group(2):
+            res["contract_date"] = to_date(m.group(2))
+    m = re.search(DATE_RX, low[:600])
+    if m:
+        res["date"] = to_date(m.group(1))
+    clauses = split_clauses(text)
+    m, c = _find(clauses, r"(?:сумм\w*|стоимост\w*)[^.]{0,120}?(?:составляет|составит|увелич\w*\s+до|уменьш\w*\s+до|изложить[^.]*?)\s*"
+                 + NUM)
+    if m:
+        res["new_amount"] = to_number(m.group(1))
+        res["changes"].append({"field": "amount", "clause": c["number"], "text": _ev(c, m)["text"]})
+    m, c = _find(clauses, r"(?:срок\w*\s+действия|действует|продл\w*)[^.]{0,120}?(?:до|по)\s+" + DATE_RX)
+    if m:
+        res["new_valid_to"] = to_date(m.group(1))
+        res["changes"].append({"field": "valid_to", "clause": c["number"], "text": _ev(c, m)["text"]})
+    m, c = _find(clauses, r"(?:оплат\w*|расч[её]т\w*)[^.]{0,80}в течение\s+(\d{1,3})")
+    if m:
+        res["new_payment_days"] = int(m.group(1))
+        res["new_payment_terms"] = c["text"][:1000]
+        res["changes"].append({"field": "payment_terms", "clause": c["number"], "text": _ev(c, m)["text"]})
+    m, c = _find(clauses, r"предмет\w*[^.]{0,80}(?:изложить|дополнить|изменить)")
+    if m:
+        res["new_subject"] = c["text"][:1000]
+        res["changes"].append({"field": "subject", "clause": c["number"], "text": _ev(c, m)["text"]})
+    m, c = _find(clauses, r"реквизит\w*[^.]{0,80}(?:изложить|изменить|читать)")
+    if m:
+        res["new_requisites"] = c["text"][:1000]
+        res["changes"].append({"field": "requisites", "clause": c["number"], "text": _ev(c, m)["text"]})
+    m = re.search(r"вступает в силу\s+(?:с\s+)?" + DATE_RX, low)
+    if m:
+        res["effective_from"] = to_date(m.group(1))
+    res["clauses"] = clauses
+    return res
+
+
+# ------------------------------------------------------------------ акты / накладные
+
+
+def parse_primary(text: str, kind: str) -> dict:
+    low = (text or "").lower()
+    res: dict = {"doc_type": kind if kind in ("act_services", "act_works", "waybill", "acceptance_act") else "other"}
+    m = re.search(r"(?:акт|накладная|№)\s*(?:№|n)?\s*([\w\-/]+)\s+от\s+" + DATE_RX, low)
+    if m:
+        res["number"], res["date"] = m.group(1), to_date(m.group(2))
+    m = re.search(r"(?:договор\w*|контракт\w*)\s*(?:№|n)\s*([\w\-/.]+)(?:\s+от\s+" + DATE_RX + ")?", low)
+    if m:
+        res["contract_number"] = m.group(1).strip(".")
+        if m.group(2):
+            res["contract_date"] = to_date(m.group(2))
+    m = re.search(r"(?:всего|итого)[^\d\n]{0,40}(?:с\s+ндс|к оплате)?[^\d\n]{0,20}" + NUM, low)
+    if m:
+        res["total_amount"] = to_number(m.group(1))
+    m = re.search(r"(?:в том числе\s+)?ндс[^\d\n]{0,25}(?:\d{1,2}\s*%[^\d\n]{0,10})?" + NUM, low)
+    if m:
+        res["vat_amount"] = to_number(m.group(1))
+    inns = find_inns(text)
+    res["inns"] = inns
+    return res
+
+
+# ------------------------------------------------------------------ ЭСФ
+
+
+def _ci(d: dict, *keys, default=None):
+    """Регистронезависимый доступ к ключам JSON ЭСФ (поддержка вариантов написания)."""
+    if not isinstance(d, dict):
+        return default
+    low = {k.lower(): v for k, v in d.items()}
+    for k in keys:
+        v = low.get(k.lower())
+        if v not in (None, ""):
+            return v
+    return default
+
+
+def parse_esf_json(obj) -> dict:
+    """Разбор JSON ЭСФ в формате soliq.uz / Didox (FacturaDoc, ContractDoc, SellerTin, ProductList.Products …)."""
+    if isinstance(obj, dict) and "data" in obj and isinstance(obj["data"], dict):
+        obj = obj["data"]
+    if isinstance(obj, dict) and _ci(obj, "document") and isinstance(_ci(obj, "document"), dict):
+        obj = _ci(obj, "document")
+    fd = _ci(obj, "FacturaDoc", default={}) or {}
+    cd = _ci(obj, "ContractDoc", default={}) or {}
+    seller = _ci(obj, "Seller", default={}) or {}
+    buyer = _ci(obj, "Buyer", default={}) or {}
+    pl = _ci(obj, "ProductList", default={}) or {}
+    products = _ci(pl, "Products", default=[]) if isinstance(pl, dict) else (pl or [])
+    items = []
+    for i, p in enumerate(products or [], start=1):
+        qty = to_number(_ci(p, "Count", "Quantity"))
+        price = to_number(_ci(p, "Summa", "Price", "BaseSumma"))
+        amount = to_number(_ci(p, "DeliverySum", "DeliveryCost", "Amount"))
+        vat_rate = to_number(_ci(p, "VatRate"))
+        vat_sum = to_number(_ci(p, "VatSum", "VatAmount"))
+        total = to_number(_ci(p, "DeliverySumWithVat", "DeliveryCostWithVat", "Total"))
+        without_vat = str(_ci(p, "WithoutVat", default="")).lower() in ("true", "1")
+        if amount is None and qty is not None and price is not None:
+            amount = round(qty * price, 2)
+        if total is None and amount is not None:
+            total = round(amount + (vat_sum or 0), 2)
+        items.append({"position": int(to_number(_ci(p, "OrdNo")) or i), "catalog_code": _ci(p, "CatalogCode"),
+                      "name": str(_ci(p, "Name", "CatalogName", default="")), "unit": str(_ci(p, "MeasureId", "Unit", default="") or ""),
+                      "quantity": qty, "price": price, "amount": amount,
+                      "vat_rate": None if without_vat else vat_rate, "vat_amount": vat_sum or 0, "total": total})
+    base = round(sum(x["amount"] or 0 for x in items), 2)
+    vat = round(sum(x["vat_amount"] or 0 for x in items), 2)
+    total = round(sum(x["total"] or 0 for x in items), 2)
+    ftype = str(_ci(obj, "FacturaType", default="0"))
+    kind = {"0": "standard", "1": "standard", "2": "corrective", "3": "additional", "4": "corrective"}.get(ftype, "standard")
+    if _ci(obj, "OldFacturaDoc"):
+        kind = "corrective"
+    return {
+        "number": str(_ci(fd, "FacturaNo", default="") or _ci(obj, "FacturaNo", "Number", default="")),
+        "date": to_date(_ci(fd, "FacturaDate") or _ci(obj, "FacturaDate", "Date")),
+        "contract_number": _ci(cd, "ContractNo") or _ci(obj, "ContractNo"),
+        "contract_date": to_date(_ci(cd, "ContractDate") or _ci(obj, "ContractDate")),
+        "external_id": _ci(obj, "FacturaId", "Id", "DocumentId"),
+        "seller_inn": norm_inn(_ci(obj, "SellerTin") or _ci(seller, "Tin")),
+        "seller_name": _ci(seller, "Name") or _ci(obj, "SellerName"),
+        "seller_account": _ci(seller, "Account"),
+        "seller_bank_mfo": _ci(seller, "BankId"),
+        "seller_address": _ci(seller, "Address"),
+        "seller_vat_reg_code": _ci(seller, "VatRegCode"),
+        "buyer_inn": norm_inn(_ci(obj, "BuyerTin") or _ci(buyer, "Tin")),
+        "buyer_name": _ci(buyer, "Name") or _ci(obj, "BuyerName"),
+        "kind": kind,
+        "items": items,
+        "amount_without_vat": base,
+        "vat_amount": vat,
+        "total_amount": total,
+        "currency": "UZS",
+    }
+
+
+def parse_esf_text(text: str) -> dict:
+    """Разбор печатной формы ЭСФ (PDF/скан). Менее надёжно, чем JSON — результат обязательно проверяется пользователем."""
+    low = (text or "").lower()
+    res: dict = {"items": []}
+    m = re.search(r"(?:сч[её]т-фактура|hisob-faktura)\s*(?:№|n)?\s*([\w\-/]+)\s*(?:от|sana)?\s*" + DATE_RX, low)
+    if m:
+        res["number"], res["date"] = m.group(1), to_date(m.group(2))
+    m = re.search(r"(?:договор\w*|контракт\w*|shartnoma)\s*(?:№|n)\s*([\w\-/.]+)(?:\s+от\s+" + DATE_RX + ")?", low)
+    if m:
+        res["contract_number"] = m.group(1).strip(".")
+        if m.group(2):
+            res["contract_date"] = to_date(m.group(2))
+    inns = find_inns(text)
+    sellers = [x for x in inns if x["role"] == "seller"]
+    buyers = [x for x in inns if x["role"] == "buyer"]
+    if sellers:
+        res["seller_inn"] = sellers[0]["inn"]
+    elif inns:
+        res["seller_inn"] = inns[0]["inn"]
+    if buyers:
+        res["buyer_inn"] = buyers[0]["inn"]
+    elif len(inns) > 1:
+        res["buyer_inn"] = inns[1]["inn"]
+    m = re.search(r"(?:итого|всего|jami)[^\d\n]{0,30}" + NUM + r"[^\d\n]{1,20}" + NUM + r"[^\d\n]{1,20}" + NUM, low)
+    if m:
+        a, b, c = (to_number(m.group(i)) for i in (1, 2, 3))
+        # обычно: стоимость без НДС, НДС, всего
+        res["amount_without_vat"], res["vat_amount"], res["total_amount"] = a, b, c
+    res["currency"] = "UZS"
+    return res
+
+
+def same_number(a, b) -> bool:
+    from app.services.normalize import norm_docnum
+
+    return bool(a) and bool(b) and norm_docnum(a) == norm_docnum(b)
+
+
+def mentions(text: str, number: str | None) -> bool:
+    """Упоминается ли номер документа в тексте (например, в назначении платежа)."""
+    if not number or not text:
+        return False
+    n = re.escape(str(number).strip())
+    return re.search(r"(?:№|n|no|#|\s)\s*" + n + r"(?![\w/])", " " + text, re.I) is not None
+
+
+__all__ = ["classify", "split_clauses", "parse_contract", "parse_supplement", "parse_primary", "parse_esf_json",
+           "parse_esf_text", "find_inns", "same_number", "mentions", "digits", "date"]
