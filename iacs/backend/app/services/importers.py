@@ -9,7 +9,7 @@ import re
 from sqlalchemy import select
 
 from app.core import audit
-from app.models import Contract, Counterparty, ImportBatch, Invoice, InvoiceItem, OsvBalance, Payment
+from app.models import Contract, Counterparty, ImportBatch, Invoice, InvoiceItem, OsvBalance, Payment, PrimaryDocument
 from app.services import linking
 from app.services.normalize import digits, money, norm_docnum, norm_inn, to_date, to_number
 from app.services.parsing import parse_esf_json
@@ -54,7 +54,8 @@ ESF_ROLES = [
     ("contract_num", ["номер договора", "№ договора", "shartnoma raqami"]),
     ("contract_date", ["дата договора", "shartnoma sanasi"]),
     ("contract", ["договор", "shartnoma"]),
-    ("doc_type", ["тип документа", "вид документа", "hujjat turi"]),
+    ("doc_type", ["тип документа", "вид документа", "документ (тип)", "hujjat turi"]),
+    ("io", ["вх/исх", "вх./исх.", "направление", "kiruvchi/chiquvchi"]),
     ("num", ["номер документа", "номер счет", "№ эсф", "номер эсф", "номер", "hujjat raqami", "raqam", "№"]),
     ("date", ["дата документа", "дата счет", "дата эсф", "дата", "sana"]),
     ("vat_rate", ["ставка ндс", "ндс %", "ндс, %", "qqs stavka"]),
@@ -62,14 +63,14 @@ ESF_ROLES = [
     ("vat", ["сумма ндс", "ндс сумма", "qqs summa", "ндс"]),
     ("base", ["стоимость поставки", "сумма без ндс", "без ндс", "yetkazib berish qiymati", "сумма"]),
     ("status", ["статус", "holat", "состояние"]),
-    ("id", ["id документа", "id", "идентификатор"]),
+    ("id", ["id документа", "id у роуминга", "id в роуминге", "id", "идентификатор"]),
 ]
 
 
 def esf_status(s) -> str:
     t = low(s)
-    if any(w in t for w in ("отклон", "rad et", "отозв", "аннулир", "bekor", "удален")):
-        return "rejected" if "отклон" in t or "rad" in t else "cancelled"
+    if any(w in t for w in ("отклон", "отказ", "rad et", "отозв", "аннулир", "bekor", "удален", "o'chiril")):
+        return "rejected" if any(w in t for w in ("отклон", "отказ", "rad")) else "cancelled"
     if any(w in t for w in ("ожида", "kutil", "на подпис", "черновик", "qoralama", "отправлен", "yuborilgan")):
         return "unsigned"
     if any(w in t for w in ("подписан", "imzolangan", "принят", "qabul", "подтвержд", "tasdiq")):
@@ -79,7 +80,7 @@ def esf_status(s) -> str:
 
 def _batch(ctx, source, file_id, stats, errors) -> ImportBatch:
     b = ImportBatch(organization_id=ctx.org_id, source=source, file_id=file_id, stats=stats, errors=errors[:500],
-                    status="done" if not errors else ("partial" if stats.get("created") or stats.get("updated") else "failed"),
+                    status="done" if not errors else ("partial" if stats.get("created") or stats.get("updated") or stats.get("primary_created") else "failed"),
                     created_by=ctx.user.id)
     ctx.db.add(b)
     ctx.db.flush()
@@ -181,58 +182,188 @@ def import_esf_json(ctx, obj, file_id) -> dict:
     return {"batch_id": b.id, "stats": stats, "errors": errors, "invoice_ids": ids}
 
 
+def registry_doc_kind(dtype: str) -> str:
+    """Вид документа из колонки «Документ (тип)» реестра Didox: invoice | act | waybill | other.
+    Пустой тип — реестр ЭСФ старого формата (только счета-фактуры)."""
+    t = low(dtype)
+    if not t or "фактур" in t or "faktura" in t:
+        return "invoice"
+    if "произвол" in t or "ixtiyoriy" in t:
+        return "other"
+    if "ттн" in t or "накладн" in t or "yuk xati" in t:
+        return "waybill"
+    if t.startswith("акт") or " акт" in t or "dalolatnoma" in t:
+        return "act"
+    return "other"
+
+
+def parse_contract_ref(text) -> tuple[str | None, object]:
+    """«18-2026 от 27.02.2026», «№ 13 B от 26.05.2025», «Публичная оферта от 25.02.2025» → (номер, дата)."""
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not s:
+        return None, None
+    m = re.match(r"^№?\s*(.*?)\s*\bот\s+(\d{1,2}[./]\d{1,2}[./]\d{2,4})\s*$", s, flags=re.I)
+    if m:
+        return (m.group(1).strip() or None), to_date(m.group(2))
+    return s.lstrip("№ ").strip() or None, None
+
+
+def _registry_contract(ctx, cp_id, cnum, cdate):
+    if not cp_id or not cnum:
+        return None
+    key = norm_docnum(cnum)
+    found = [c for c in ctx.db.scalars(select(Contract).where(Contract.organization_id == ctx.org_id, Contract.counterparty_id == cp_id,
+                                                              Contract.archived_at.is_(None))) if norm_docnum(c.number) == key]
+    if len(found) > 1 and cdate:
+        found = [c for c in found if c.date == cdate] or found
+    return found[0] if len(found) == 1 else None
+
+
+def _registry_primary(ctx, kind, data, direction, cp, file_id, stats) -> PrimaryDocument | None:
+    """Акт / ТТН из реестра Didox → первичный документ (без строк: реестр их не содержит)."""
+    doc_type = "act_services" if kind == "act" else "waybill"
+    cp_id = cp.id if cp else None
+    existing = next((p for p in ctx.db.scalars(select(PrimaryDocument).where(
+        PrimaryDocument.organization_id == ctx.org_id, PrimaryDocument.counterparty_id == cp_id, PrimaryDocument.doc_type == doc_type,
+        PrimaryDocument.date == data["date"], PrimaryDocument.archived_at.is_(None)))
+        if norm_docnum(p.number) == norm_docnum(data["number"])), None)
+    signed = data["esf_status"] == "signed"
+    if existing:
+        if existing.signed != signed and data["esf_status"] != "unknown":
+            audit.log(ctx, "update", "primary_document", existing.id, f"Документ № {existing.number}",
+                      {"signed": [existing.signed, signed]}, details="Статус подписи обновлён по реестру Didox")
+            existing.signed = signed
+        stats["primary_existing"] += 1
+        return existing
+    contract = _registry_contract(ctx, cp_id, data["contract_number"], data["contract_date"])
+    desc = [f"Загружен из реестра Didox: {data['doc_type_raw']}", f"статус в Didox: {data['status_raw'] or 'не указан'}"]
+    if data["contract_number"] and not contract:
+        desc.append(f"договор в Didox: № {data['contract_number']}"
+                    + (f" от {data['contract_date']:%d.%m.%Y}" if data["contract_date"] else "") + " — в базе не найден, свяжите вручную")
+    if data.get("external_id"):
+        desc.append(f"ID в роуминге: {data['external_id']}")
+    p = PrimaryDocument(organization_id=ctx.org_id, counterparty_id=cp_id, contract_id=contract.id if contract else None,
+                        doc_type=doc_type, direction=direction, number=data["number"][:100], date=data["date"],
+                        amount_without_vat=money(data["amount_without_vat"]), vat_amount=money(data["vat_amount"]),
+                        total_amount=money(data["total_amount"]), signed=signed, description="; ".join(desc),
+                        file_id=file_id, created_by=ctx.user.id)
+    ctx.db.add(p)
+    ctx.db.flush()
+    audit.log(ctx, "create", "primary_document", p.id, f"Документ № {p.number}",
+              audit.snapshot(p, ["doc_type", "number", "date", "total_amount", "signed"]), details="Источник: реестр Didox (Excel)")
+    stats["primary_created"] += 1
+    return p
+
+
 def import_didox_registry(ctx, rows, file_id) -> dict:
+    """Реестр электронных документов Didox (Excel).
+
+    Поддерживаются оба вида выгрузки: с колонками «ИНН продавца/покупателя» и с колонками «Вх/Исх» + «ИНН контрагента».
+    Счета-фактуры → ЭСФ (только итоги: строки товаров реестр не содержит), «Акт» → акт оказанных услуг,
+    «ТТН» → накладная. Произвольные документы не загружаются (в отчёте — «не обработано»).
+    Новые документы со статусом «Удален»/«Отказано» не загружаются; у уже загруженных статус обновляется."""
     hr, roles = find_header(rows, ESF_ROLES, {"num", "date"})
-    stats, errors, ids = {"created": 0, "existing": 0, "skipped": 0}, [], []
+    stats = {"created": 0, "existing": 0, "primary_created": 0, "primary_existing": 0, "other_skipped": 0,
+             "status_skipped": 0, "skipped": 0}
+    errors, ids, skipped = [], [], []
     own = ctx.org.inn
     for idx in range(hr + 1, len(rows)):
         r = rows[idx]
         num, d = cell(r, roles, "num"), to_date(cell(r, roles, "date"))
-        if not num or not d:
+        if num is None or str(num).strip() == "" or not d:
+            if any(v not in (None, "") for v in r) and idx > hr + 1:
+                stats["skipped"] += 1
             continue
+        num = re.sub(r"\s+", " ", str(num)).strip()
+        dtype_raw = str(cell(r, roles, "doc_type") or "").strip()
+        kind = registry_doc_kind(dtype_raw)
+        status_raw = str(cell(r, roles, "status") or "").strip()
+        st = esf_status(status_raw) if status_raw else "unknown"
         try:
             with ctx.db.begin_nested():  # ошибка в строке откатывает только эту строку
+                if kind == "other":
+                    stats["other_skipped"] += 1
+                    skipped.append({"row": idx + 1, "number": num, "type": dtype_raw, "reason": "произвольный документ — не загружается"})
+                    continue
                 s_inn, b_inn = norm_inn(cell(r, roles, "seller_inn")), norm_inn(cell(r, roles, "buyer_inn"))
                 cp_inn = norm_inn(cell(r, roles, "cp_inn"))
+                io = low(cell(r, roles, "io"))
+                outgoing = io.startswith("исх") or io.startswith("chiq") or io.startswith("out")
                 if not s_inn and not b_inn and cp_inn:
-                    s_inn, b_inn = cp_inn, own  # реестр входящих: ИНН контрагента — продавец
-                base, vat, total = (to_number(cell(r, roles, k)) for k in ("base", "vat", "total"))
+                    s_inn, b_inn = (own, cp_inn) if outgoing else (cp_inn, own)
+                if not s_inn and not b_inn:
+                    raise ValueError("не указан ИНН контрагента / продавца / покупателя")
+                vat_raw = cell(r, roles, "vat")
+                no_vat = "без" in low(vat_raw) or "не обл" in low(vat_raw) or "qqssiz" in low(vat_raw)
+                base, vat, total = to_number(cell(r, roles, "base")), (0.0 if no_vat else to_number(vat_raw)), to_number(cell(r, roles, "total"))
                 if base is None and total is not None:
-                    base = (total or 0) - (vat or 0)
-                if total is None:
-                    total = (base or 0) + (vat or 0)
+                    base = total - (vat or 0)
+                if total is None and base is not None:
+                    total = base + (vat or 0)
+                if vat is None and base is not None and total is not None:
+                    vat = round(total - base, 2)
                 cnum = cell(r, roles, "contract_num")
                 cdate = to_date(cell(r, roles, "contract_date"))
                 if not cnum and cell(r, roles, "contract"):
-                    m = re.match(r"\s*№?\s*([\w\-/.]+)(?:\s+от\s+(.+))?", str(cell(r, roles, "contract")))
-                    if m:
-                        cnum, cdate = m.group(1), to_date(m.group(2)) if m.group(2) else cdate
+                    cnum, cd2 = parse_contract_ref(cell(r, roles, "contract"))
+                    cdate = cdate or cd2
+                cnum = str(cnum).strip()[:100] if cnum not in (None, "") else None
                 rate_raw = low(cell(r, roles, "vat_rate"))
-                rate = None if ("без" in rate_raw or "не обл" in rate_raw) else (to_number(re.sub(r"[^\d.,]", "", rate_raw)) if rate_raw else
-                                                                                  (round((vat or 0) / base * 100, 2) if base else None))
-                name_seller = cell(r, roles, "seller") or (cell(r, roles, "cp") if s_inn != own else None)
-                name_buyer = cell(r, roles, "buyer") or (cell(r, roles, "cp") if b_inn != own else None)
-                dtype = low(cell(r, roles, "doc_type"))
-                data = {"number": str(num).strip(), "date": d, "seller_inn": s_inn, "buyer_inn": b_inn,
+                if no_vat or "без" in rate_raw or "не обл" in rate_raw:
+                    rate = None
+                elif rate_raw:
+                    rate = to_number(re.sub(r"[^\d.,]", "", rate_raw))
+                else:
+                    rate = round((vat or 0) / base * 100, 2) if base else None
+                cp_name = cell(r, roles, "cp")
+                name_seller = cell(r, roles, "seller") or (cp_name if s_inn != own else None)
+                name_buyer = cell(r, roles, "buyer") or (cp_name if b_inn != own else None)
+                ext = cell(r, roles, "id")
+                data = {"number": num, "date": d, "seller_inn": s_inn, "buyer_inn": b_inn,
                         "seller_name": name_seller, "buyer_name": name_buyer, "contract_number": cnum, "contract_date": cdate,
-                        "external_id": cell(r, roles, "id"), "esf_status": esf_status(cell(r, roles, "status")),
-                        "kind": "corrective" if any(w in dtype for w in ("исправ", "tuzat", "корректир")) else
-                                ("additional" if "дополн" in dtype else "standard"),
-                        "amount_without_vat": base, "vat_amount": vat, "total_amount": total,
-                        # в реестре нет строк: создаём одну обобщённую строку для арифметических проверок
-                        "items": [{"position": 1, "name": "Итого по реестру Didox (товарные строки не выгружены)", "quantity": None,
-                                   "price": None, "amount": base, "vat_rate": rate, "vat_amount": vat, "total": total}]}
+                        "external_id": str(ext).strip() if ext not in (None, "") else None, "esf_status": st,
+                        "doc_type_raw": dtype_raw, "status_raw": status_raw,
+                        "amount_without_vat": base, "vat_amount": vat, "total_amount": total}
+                if kind in ("act", "waybill"):
+                    direction = "out" if s_inn == own else "in"
+                    if st in ("rejected", "cancelled"):
+                        stats["status_skipped"] += 1
+                        skipped.append({"row": idx + 1, "number": num, "type": dtype_raw, "reason": f"статус «{status_raw}» — не загружается"})
+                        continue
+                    other = (b_inn, name_buyer) if direction == "out" else (s_inn, name_seller)
+                    cp, _ = linking.get_or_create_counterparty(ctx, other[0], other[1])
+                    _registry_primary(ctx, kind, data, direction, cp, file_id, stats)
+                    continue
+                dtype = low(dtype_raw)
+                data["kind"] = ("corrective" if any(w in dtype for w in ("исправ", "tuzat", "корректир")) else
+                                ("additional" if "дополн" in dtype else "standard"))
+                # в реестре нет строк: одна обобщённая строка с итогами (сверка арифметики), предмет не проверяется
+                data["items"] = [{"position": 1, "name": "Итого по реестру Didox (товарные строки не выгружены)", "quantity": None,
+                                  "price": None, "amount": base, "vat_rate": rate, "vat_amount": vat, "total": total}]
+                existing = _existing_invoice(ctx, s_inn, num, d, data["external_id"])
+                if (existing and st in ("rejected", "cancelled") and existing.external_id and data["external_id"]
+                        and existing.external_id != data["external_id"]):
+                    # другой документ в роуминге с тем же номером (удалённая/отказанная копия) — действующую ЭСФ не трогаем
+                    stats["status_skipped"] += 1
+                    skipped.append({"row": idx + 1, "number": num, "type": dtype_raw or "ЭСФ",
+                                    "reason": f"статус «{status_raw}», другой ID в роуминге; ЭСФ с тем же номером уже загружена — не изменена"})
+                    continue
+                if not existing and st in ("rejected", "cancelled"):
+                    stats["status_skipped"] += 1
+                    skipped.append({"row": idx + 1, "number": num, "type": dtype_raw or "ЭСФ", "reason": f"статус «{status_raw}» — не загружается"})
+                    continue
                 inv, created = create_invoice_from_parsed(ctx, data, "didox_excel", file_id)
-                if not created and inv.esf_status != data["esf_status"] and data["esf_status"] != "unknown":
-                    audit.log(ctx, "update", "invoice", inv.id, f"ЭСФ № {inv.number}", {"esf_status": [inv.esf_status, data["esf_status"]]},
+                if not created and inv.esf_status != st and st != "unknown":
+                    audit.log(ctx, "update", "invoice", inv.id, f"ЭСФ № {inv.number}", {"esf_status": [inv.esf_status, st]},
                               details="Статус обновлён по реестру Didox")
-                    inv.esf_status = data["esf_status"]
+                    inv.esf_status = st
                 stats["created" if created else "existing"] += 1
                 ids.append(inv.id)
         except Exception as e:
             errors.append({"row": idx + 1, "error": str(e)})
+    stats = {k: v for k, v in stats.items() if v or k in ("created", "existing")}
     b = _batch(ctx, "didox_excel", file_id, stats, errors)
-    return {"batch_id": b.id, "stats": stats, "errors": errors, "invoice_ids": ids}
+    return {"batch_id": b.id, "stats": stats, "errors": errors, "invoice_ids": ids, "skipped": skipped[:500]}
 
 
 BANK_ROLES = [

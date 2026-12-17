@@ -36,17 +36,27 @@ def test_1c_counterparties_contracts_and_didox(org):
                                        [1, "F-101", "20.02.2026", s1, "ООО «Первый»", o["inn"], "№ 7/2026 от 15.01.2026",
                                         "10 000 000", "1 200 000", "11 200 000", "Подписан"],
                                        [2, "F-102", "21.02.2026", s2, "ООО «Второй»", o["inn"], "", "5 000 000", "600 000", "5 600 000",
+                                        "Ожидает вашей подписи"],
+                                       [3, "F-103", "22.02.2026", s2, "ООО «Второй»", o["inn"], "", "1 000 000", "120 000", "1 120 000",
                                         "Отклонен"]])
-    assert r["stats"]["created"] == 2, r
+    assert r["stats"]["created"] == 2 and r["stats"]["status_skipped"] == 1, r  # новая отклонённая ЭСФ не загружается
     # файл без распознаваемой шапки — понятная ошибка, ничего не создаётся
     api.post("/imports/didox_registry", files={"file": ("bad.xlsx", xlsx([["x"]]), "application/vnd.ms-excel")}, expect=400)
     q = api.post("/invoices/verify-pending")
     assert q["checked"] == 2
-    inv = [i for i in api.get("/invoices")["items"] if i["number"] == "F-102"][0] if isinstance(api.get("/invoices"), dict) else \
-        [i for i in api.get("/invoices") if i["number"] == "F-102"][0]
-    assert inv["verification_status"] == "red"  # ЭСФ отклонена в системе — зачёт НДС невозможен
     d = api.get("/dashboard")
     assert d["invoices_in"] == 2 and d["invoices_without_contract"] == 1
+    # повторный реестр: F-101 отклонена в Didox — статус у уже загруженной ЭСФ обновляется, проверка даёт КРАСНЫЙ
+    r = upload(api, "didox_registry", [["Номер документа", "Дата документа", "ИНН продавца", "ИНН покупателя", "Сумма с НДС", "Статус"],
+                                       ["F-101", "20.02.2026", s1, o["inn"], "11 200 000", "Отклонен"]])
+    assert r["stats"]["existing"] == 1, r
+    lst = api.get("/invoices")
+    lst = lst["items"] if isinstance(lst, dict) else lst
+    inv = [i for i in lst if i["number"] == "F-101"][0]
+    assert inv["esf_status"] == "rejected"
+    api.post(f"/invoices/{inv['id']}/verify", {})
+    inv = api.get(f"/invoices/{inv['id']}")
+    assert inv["invoice"]["verification_status"] == "red"
     rep = api.get("/reports/invoices_without_contract")
     assert len(rep["rows"]) == 1
 
@@ -111,3 +121,60 @@ def test_didox_registry_then_json_adds_lines(org):
     api.post(f"/invoices/{inv['id']}/verify", {"use_ai": False})
     codes = {f["code"] for f in api.get(f"/invoices/{inv['id']}")["latest_run"]["findings"]}
     assert "lines_not_loaded" not in codes and "subject_mismatch" not in codes, codes
+
+
+def test_didox_registry_inout_format(org):
+    """Формат «Реестр электронных документов» Didox: Вх/Исх + ИНН контрагента, двухстрочная шапка, разные типы документов."""
+    api, o = org
+    a, b = next_inn(), next_inn()
+    api.post("/counterparties", {"inn": a, "name": "OOO ALFA"})
+    head = ["№", "Вх/Исх", "Статус", "Документ (тип)", "Договор (№ от)", "Наименование контрагента", "ИНН контрагента",
+            "Номер документа", "Дата документа", "Сумма без НДС", "Сумма НДС", "Сумма с НДС", "ID у роуминга", "Дов. лицо", "Перечень товаров"]
+    sub = [None] * 14 + ["Наименование товаров, услуг", "Ед. изм.", "Кол-во"]
+    rows = [head, sub,
+            [1, "Вх.", "Подписан", "Счет-фактура без акта", "18-2026 от 27.02.2026", "OOO ALFA", a, "18-2026/6 ", "2026-11-23",
+             1000000.0, 120000.0, 1120000.0, "abc123"],
+            [2, "Вх.", "Подписан", "Акт", "18-2026 от 27.02.2026", "OOO ALFA", a, "18-2026/6", "2026-11-23", 1000000.0, 120000.0, 1120000.0, None],
+            [3, "Вх.", "Подписан", "Счет-фактура без акта", "Публичная оферта от 25.02.2025", "OOO BETA", b, "77", "2026-11-20",
+             500000.0, "без НДС", 500000.0, "def456"],
+            [4, "Вх.", "Подписан", "ТТН (новый)", "910 от 11.07.2025", "OOO BETA", b, "4455", "2025-07-14", 300000.0, "без НДС", None, "ttn1"],
+            [5, "Вх.", "Ожидает вашей подписи", "Произвольный документ", None, "OOO BETA", b, "362", "2026-12-12", None, "без НДС", None, None],
+            [6, "Вх.", "Удален", "Счет-фактура без акта", None, "OOO BETA", b, "78", "2026-11-03", 10.0, "без НДС", 10.0, None],
+            [7, "Исх.", "Подписан", "Счет-фактура без акта", "5 от 01.01.2026", "OOO GAMMA", next_inn(), "1", "2026-11-01",
+             100.0, 12.0, 112.0, "out1"],
+            # удалённая копия ЭСФ № 77 с другим ID в роуминге — действующую ЭСФ не меняет
+            [8, "Вх.", "Удален", "Счет-фактура без акта", None, "OOO BETA", b, "77", "2026-11-20", 500000.0, "без НДС", 500000.0, "zzz999"],
+            # длинное название договора-оферты
+            [9, "Вх.", "Подписан", "Счет-фактура без акта", "Договор-оферта " + "о предоставлении права " * 8 + "от 02.01.2026",
+             "OOO BETA", b, "POS-1", "2026-11-30", 200000.0, "без НДС", 200000.0, "pos1"]]
+    content = xlsx(rows)
+    r = api.post("/imports/didox_registry", files={"file": ("f.xlsx", content, "application/vnd.ms-excel")})
+    st = r["stats"]
+    assert st["created"] == 4 and st["primary_created"] == 2 and st["other_skipped"] == 1 and st["status_skipped"] == 2, r
+    assert not r["errors"], r
+    lst = api.get("/invoices")
+    lst = lst["items"] if isinstance(lst, dict) else lst
+    by = {i["number"]: i for i in lst}
+    assert by["18-2026/6"]["external_id"] == "abc123" and by["18-2026/6"]["direction"] == "in"
+    assert by["18-2026/6"]["contract_number"] == "18-2026"
+    assert by["77"]["contract_number"] == "Публичная оферта" and float(by["77"]["vat_amount"]) == 0 and by["77"]["esf_status"] == "signed"
+    assert len(by["POS-1"]["contract_number"]) == 100 and by["POS-1"]["contract_date"] == "2026-01-02"
+    out = api.get("/invoices?direction=out")
+    out = out["items"] if isinstance(out, dict) else out
+    assert len(out) == 1 and out[0]["seller_inn"] == o["inn"] and out[0]["buyer_inn"] != o["inn"]
+    prim = {p["number"]: p for p in api.get("/primary-documents")}
+    assert prim["18-2026/6"]["doc_type"] == "act_services" and prim["4455"]["doc_type"] == "waybill"
+    assert float(prim["4455"]["total_amount"]) == 300000.0
+    # повторный импорт (новая выгрузка за тот же период) — без дублей; тот же файл повторно не принимается (409)
+    api.post("/imports/didox_registry", files={"file": ("f.xlsx", content, "application/vnd.ms-excel")}, expect=409)
+    r = upload(api, "didox_registry", rows + [["Итого"]])
+    assert r["stats"]["created"] == 0 and r["stats"]["existing"] == 4 and r["stats"]["primary_existing"] == 2, r
+    # проверка: акт связывается с ЭСФ по сумме; по ЭСФ из реестра нет ложного «предмет не совпадает»
+    api.post("/invoices/verify-pending")
+    inv = api.get(f"/invoices/{by['18-2026/6']['id']}")
+    codes = {f["code"] for f in inv["latest_run"]["findings"]}
+    assert "subject_mismatch" not in codes and not any(c.startswith("missing_") for c in codes), codes
+    assert [lk["document"]["number"] for lk in inv["primary_links"]] == ["18-2026/6"]  # акт из реестра связан с ЭСФ
+    # ЭСФ без договора и без акта — требуется «первичный документ (акт или накладная)», а не именно накладная
+    inv77 = api.get(f"/invoices/{by['77']['id']}")
+    assert "missing_primary_any" in {f["code"] for f in inv77["latest_run"]["findings"]}

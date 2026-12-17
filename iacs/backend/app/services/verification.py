@@ -36,7 +36,8 @@ STAGE_TITLES = {1: "Идентификация", 2: "Договор", 3: "Фин
                 5: "Оплата", 6: "Итог", 7: "Налоговый контроль"}
 ACT_TYPES = {"act_services", "act_works", "acceptance_act"}
 DOC_TITLES = {"act_services": "акт оказанных услуг", "act_works": "акт выполненных работ", "waybill": "накладная",
-              "acceptance_act": "акт приёма-передачи", "other": "первичный документ"}
+              "acceptance_act": "акт приёма-передачи", "other": "первичный документ",
+              "primary_any": "первичный документ (акт или накладная)"}
 
 
 def fmt(v) -> str:
@@ -535,11 +536,15 @@ class Checker:
         if not required:
             required = {"services": {"act_services"}, "works": {"act_works"}, "goods": {"waybill"}}.get(st, set())
             if not required:
-                names = " ".join(i.name.lower() for i in inv.items)
-                required = {"act_services"} if any(w in names for w in ("услуг", "консульт", "xizmat")) else {"waybill"}
+                if self.no_lines:
+                    # ЭСФ из реестра без строк: характер операции (товары/услуги) не известен — подходит любой первичный документ
+                    required = {"primary_any"}
+                else:
+                    names = " ".join(i.name.lower() for i in inv.items)
+                    required = {"act_services"} if any(w in names for w in ("услуг", "консульт", "xizmat")) else {"waybill"}
         have = {d.doc_type for d in docs}
         for r in sorted(required):
-            ok = r in have or (r in ACT_TYPES and have & ACT_TYPES)
+            ok = r in have or (r in ACT_TYPES and have & ACT_TYPES) or (r == "primary_any" and bool(have))
             if not ok:
                 cands = linking.candidate_primary_docs(self.ctx, inv, c)
                 hint = (" Найдены документы контрагента за период с другими суммами: " +

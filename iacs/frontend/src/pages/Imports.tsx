@@ -6,7 +6,7 @@ import { fmtDateTime } from "../utils";
 import { useAuth } from "../auth";
 
 const HINTS: Record<string, string> = {
-  didox_registry: "Выгрузка «Реестр документов» из Didox (Excel/CSV). Колонки распознаются по заголовкам: номер, дата, ИНН продавца/покупателя, договор, суммы, статус. Повторный импорт обновляет статусы существующих ЭСФ.",
+  didox_registry: "Выгрузка «Реестр документов» из Didox (Excel/CSV). Колонки распознаются по заголовкам (номер, дата, Вх/Исх или ИНН продавца/покупателя, ИНН контрагента, договор, суммы, статус, ID у роуминга). Счета-фактуры загружаются как ЭСФ (только итоги — строки товаров реестр не содержит, их можно дополнить из JSON), «Акт» — как акт оказанных услуг, «ТТН» — как накладная. Произвольные документы, а также новые документы со статусом «Удален» и «Отказано» не загружаются. Повторный импорт обновляет статусы уже загруженных документов.",
   esf_json: "JSON-документ ЭСФ из soliq.uz / Didox (один документ или массив). Сохраняются все товарные строки.",
   bank_statement: "Выписка банка в Excel/CSV: дата, номер, ИНН, наименование, дебет/кредит (или сумма со знаком), назначение. Дубликаты пропускаются.",
   counterparties: "Справочник контрагентов из 1С (Excel): наименование, ИНН, реквизиты. Существующие карточки дополняются, а не перезаписываются.",
@@ -45,8 +45,11 @@ export default function Imports() {
             }} />
             {result && (
               <Alert style={{ marginTop: 12 }} type={result.errors?.length ? "warning" : "success"} showIcon
-                message={"Результат: " + Object.entries(result.stats || {}).map(([k, v]) => `${{ lines_added: "дополнено строками", created: "создано", existing: "уже было", updated: "обновлено", skipped: "пропущено" }[k] || k}: ${v}`).join(", ")}
-                description={result.errors?.length ? <ul style={{ margin: 0 }}>{result.errors.slice(0, 30).map((e: any, i: number) => <li key={i}>Строка {e.row}: {e.error}</li>)}</ul> : undefined} />
+                message={"Результат: " + statsText(result.stats)}
+                description={(result.errors?.length || result.skipped?.length) ? <ul style={{ margin: 0 }}>
+                  {(result.errors || []).slice(0, 30).map((e: any, i: number) => <li key={"e" + i}>Строка {e.row}: {e.error}</li>)}
+                  {(result.skipped || []).slice(0, 50).map((e: any, i: number) => <li key={"s" + i}>Строка {e.row}: {e.type} № {e.number} — {e.reason}</li>)}
+                </ul> : undefined} />
             )}
           </Card>
         </Col>
@@ -54,9 +57,19 @@ export default function Imports() {
       <Card size="small" title="История импорта" style={{ marginTop: 16 }}>
         <Table<any> size="small" rowKey="id" dataSource={data?.batches || []}
           columns={[{ title: "Дата", dataIndex: "created_at", render: fmtDateTime }, { title: "Источник", dataIndex: "source", render: (s) => <Tag>{s}</Tag> },
-            { title: "Кто", dataIndex: "user" }, { title: "Итог", dataIndex: "stats", render: (s) => JSON.stringify(s) },
+            { title: "Кто", dataIndex: "user" }, { title: "Итог", dataIndex: "stats", render: (s) => statsText(s) },
             { title: "Ошибок", dataIndex: "errors", render: (e) => e?.length || 0 }]} />
       </Card>
     </>
   );
+}
+
+const STAT_LABELS: Record<string, string> = {
+  created: "создано", existing: "уже было", updated: "обновлено", skipped: "пропущено строк", lines_added: "дополнено строками",
+  primary_created: "актов/ТТН создано", primary_existing: "актов/ТТН уже было", other_skipped: "произвольных документов не загружено",
+  status_skipped: "удалённых/отказанных не загружено",
+};
+
+function statsText(s: Record<string, number> | null | undefined) {
+  return Object.entries(s || {}).map(([k, v]) => `${STAT_LABELS[k] || k}: ${v}`).join(", ");
 }
