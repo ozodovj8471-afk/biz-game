@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Alert, Button, Card, Col, DatePicker, Form, Input, InputNumber, Modal, Row, Select, Statistic, Table, Tabs, Typography, Upload, message } from "antd";
-import { EditOutlined, UploadOutlined } from "@ant-design/icons";
+import { Alert, Button, Card, Col, DatePicker, Form, Input, InputNumber, Modal, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography, Upload, message } from "antd";
+import { EditOutlined, FileExcelOutlined, UploadOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { Link } from "react-router-dom";
-import { api, showErr } from "../api";
+import { api, download, showErr } from "../api";
+import { PeriodPicker, Period, periodParams } from "../components/PeriodPicker";
 import { LegalRefs, PageTitle, useLoad } from "../components/common";
 import { fmtDate, fmtDateTime, fmtMoney, NormStatus, SeverityTag, toIso } from "../utils";
 import { useAuth } from "../auth";
@@ -12,7 +13,8 @@ const REGIMES: Record<string, string> = { general: "Общий режим (НД�
 
 export default function Tax() {
   const { me } = useAuth();
-  const { data } = useLoad<any>("/tax/overview");
+  const [period, setPeriod] = useState<Period>([dayjs().subtract(1, "month").startOf("month"), dayjs().subtract(1, "month").endOf("month")]);
+  const { data, loading } = useLoad<any>("/tax/overview", periodParams(period));
   const norms = useLoad<any>("/norms");
   const [edit, setEdit] = useState<any>(null);
   const [rate, setRate] = useState<any>(null);
@@ -20,18 +22,54 @@ export default function Tax() {
   const [rform] = Form.useForm();
   const admin = me?.is_superadmin;
   const d = data || {};
+  const t = d.totals || {};
   return (
     <>
       <PageTitle title="Налоговый контроль" />
       <Tabs items={[
         { key: "o", label: "Результаты", children: (
           <>
+            <Space wrap style={{ marginBottom: 12 }}>
+              <PeriodPicker value={period} onChange={setPeriod} />
+              <Typography.Text type="secondary">Отбор по дате ЭСФ{period ? "" : " — все ЭСФ"}. Цифры — по последней проверке каждой ЭСФ; решение о зачёте принимает бухгалтер.</Typography.Text>
+              <Button icon={<FileExcelOutlined />} onClick={() => download("/reports/vat_by_month", { format: "xlsx", ...periodParams(period) }, "vat_by_month.xlsx")}>НДС по месяцам в Excel</Button>
+            </Space>
             <Row gutter={16} style={{ marginBottom: 16 }}>
-              <Col span={8}><Card><Statistic title="НДС, который может быть принят к зачёту" value={fmtMoney(d.vat_credit_allowed)} valueStyle={{ color: "#389e0d" }} /></Card></Col>
-              <Col span={8}><Card><Statistic title="НДС без подтверждения права на зачёт" value={fmtMoney(d.vat_not_confirmed)} valueStyle={{ color: "#cf1322" }} /></Card></Col>
-              <Col span={8}><Card><Statistic title="Режим налогообложения" value={REGIMES[d.regime] || d.regime || "—"} valueStyle={{ fontSize: 16 }} />
+              <Col span={6}><Card loading={loading}><Statistic title="НДС может быть принят к зачёту" value={fmtMoney(t.allowed)} valueStyle={{ color: "#389e0d" }} />
+                <Typography.Text type="secondary">входящих ЭСФ: {t.count ?? 0}, НДС по ним {fmtMoney(t.vat)}</Typography.Text></Card></Col>
+              <Col span={6}><Card loading={loading}><Statistic title="НДС не к зачёту по результатам проверки" value={fmtMoney(t.blocked)} valueStyle={{ color: "#cf1322" }} /></Card></Col>
+              <Col span={6}><Card loading={loading}><Statistic title="НДС по непроверенным ЭСФ" value={fmtMoney(t.not_checked)} valueStyle={{ color: "#d48806" }} />
+                {!!t.recheck && <Typography.Text type="warning">ЭСФ с устаревшим заключением: {t.recheck}</Typography.Text>}</Card></Col>
+              <Col span={6}><Card><Statistic title="Режим налогообложения" value={REGIMES[d.regime] || d.regime || "—"} valueStyle={{ fontSize: 16 }} />
                 <Typography.Text type="secondary">{d.vat_payer ? "плательщик НДС" : "не плательщик НДС"}</Typography.Text></Card></Col>
             </Row>
+            {(t.not_checked > 0 || t.recheck > 0) && <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+              message="Итог за период неполный: есть непроверенные ЭСФ или ЭСФ, по которым после проверки изменились документы"
+              description={<>Запустите «Проверить новые и изменённые» в разделе <Link to="/verification">Проверка</Link>, затем вернитесь к сводке.</>} />}
+            <Row gutter={16} style={{ marginBottom: 16 }}>
+              <Col span={10}><Card size="small" title="Что мешает зачёту НДС">
+                <Table<any> rowKey="reason" size="small" pagination={false} dataSource={t.reasons || []} locale={{ emptyText: "Препятствий не найдено" }}
+                  columns={[{ title: "Причина", dataIndex: "reason" }, { title: "ЭСФ", dataIndex: "count", width: 60 },
+                    { title: "НДС", dataIndex: "vat", align: "right", render: fmtMoney }]} />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>У одной ЭСФ может быть несколько причин — её НДС входит в каждую строку.</Typography.Text>
+              </Card></Col>
+              <Col span={14}><Card size="small" title="По месяцам (дата ЭСФ)">
+                <Table<any> rowKey="month" size="small" pagination={false} dataSource={d.months || []}
+                  columns={[{ title: "Месяц", dataIndex: "month" }, { title: "ЭСФ", dataIndex: "count", width: 60 },
+                    { title: "НДС по ЭСФ", dataIndex: "vat", align: "right", render: fmtMoney },
+                    { title: "К зачёту", dataIndex: "allowed", align: "right", render: (v) => <span style={{ color: "#389e0d" }}>{fmtMoney(v)}</span> },
+                    { title: "Не к зачёту", dataIndex: "blocked", align: "right", render: (v) => <span style={{ color: "#cf1322" }}>{fmtMoney(v)}</span> },
+                    { title: "Не проверено", dataIndex: "not_checked", align: "right", render: fmtMoney }]} />
+              </Card></Col>
+            </Row>
+            <Card size="small" title="ЭСФ, НДС по которым не к зачёту или не проверен" style={{ marginBottom: 16 }}>
+              <Table<any> rowKey="invoice_id" size="small" dataSource={d.invoices || []} pagination={{ pageSize: 20 }}
+                columns={[{ title: "ЭСФ", render: (_, r) => <Link to={`/invoices/${r.invoice_id}`}>№ {r.number} от {fmtDate(r.date)}</Link> },
+                  { title: "Поставщик", render: (_, r) => <>{r.seller_name}<div style={{ fontSize: 12, color: "#888" }}>ИНН {r.seller_inn}</div></> },
+                  { title: "НДС", dataIndex: "vat", align: "right", render: fmtMoney },
+                  { title: "Причины", render: (_, r) => <>{r.reasons.map((x: string) => <Tag key={x}>{x}</Tag>)}{r.needs_recheck && <Tag color="gold">перепроверить</Tag>}</> }]} />
+            </Card>
+            <Typography.Title level={5}>Замечания налогового этапа</Typography.Title>
             <Table<any> rowKey="id" dataSource={d.findings || []} size="small"
               columns={[
                 { title: "Уровень", dataIndex: "severity", width: 130, render: (s) => <SeverityTag s={s} /> },

@@ -13,7 +13,7 @@ from app.core.db import utcnow
 from app.core.deps import OrgContext, get_current_user, org_reader, org_writer, require_superadmin
 from app.models import (NORM_STATUSES, Contract, Counterparty, ImportBatch, Invoice, LegalNorm, Payment, TaxRate, User,
                         VerificationFinding, VerificationRun)
-from app.services import importers, reports, storage
+from app.services import importers, reports, storage, vat_summary
 from app.services.extraction import extract, read_table
 from app.services.normalize import to_number
 from app.services.terms import effective_terms
@@ -105,21 +105,30 @@ def search(q: str, ctx: OrgContext = Depends(org_reader)):
 
 @router.get("/reports")
 def report_list(ctx: OrgContext = Depends(org_reader)):
-    return [{"key": k, "title": v} for k, v in reports.REPORTS.items()]
+    return [{"key": k, "title": v, "period": k in reports.PERIOD_REPORTS} for k, v in reports.REPORTS.items()]
+
+
+def _period(date_from: date | None, date_to: date | None):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(400, "Начало периода позже окончания")
+    return date_from, date_to
 
 
 @router.get("/reports/{key}")
-def report(key: str, format: str = "json", ctx: OrgContext = Depends(org_reader)):
+def report(key: str, format: str = "json", date_from: date | None = None, date_to: date | None = None,
+           ctx: OrgContext = Depends(org_reader)):
     if key not in reports.REPORTS:
         raise HTTPException(404, "Неизвестный отчёт")
-    rep = reports.build(ctx, key)
+    _period(date_from, date_to)
+    rep = reports.build(ctx, key, date_from=date_from, date_to=date_to)
+    fname = key + (f"_{date_from or ''}_{date_to or ''}" if key in reports.PERIOD_REPORTS and (date_from or date_to) else "")
     if format == "xlsx":
         return Response(reports.to_xlsx(rep, ctx.org.name),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="{key}.xlsx"'})
+                        headers={"Content-Disposition": f'attachment; filename="{fname}.xlsx"'})
     if format == "pdf":
         return Response(reports.to_pdf(rep, ctx.org.name), media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{key}.pdf"'})
+                        headers={"Content-Disposition": f'attachment; filename="{fname}.pdf"'})
     return rep
 
 
@@ -285,32 +294,24 @@ async def import_norms(file: UploadFile = File(...), user: User = Depends(requir
 
 
 @router.get("/tax/overview")
-def tax_overview(ctx: OrgContext = Depends(org_reader)):
-    """Сводка налогового контроля по последним проверкам ЭСФ."""
-    db = ctx.db
-    latest = select(func.max(VerificationRun.id)).where(VerificationRun.organization_id == ctx.org_id).group_by(VerificationRun.invoice_id)
-    runs = {r.id: r for r in db.scalars(select(VerificationRun).where(VerificationRun.id.in_(latest)))}
-    invs = {i.id: i for i in db.scalars(select(Invoice).where(Invoice.id.in_([r.invoice_id for r in runs.values()] or [0]),
-                                                              Invoice.archived_at.is_(None)))}
+def tax_overview(date_from: date | None = None, date_to: date | None = None, ctx: OrgContext = Depends(org_reader)):
+    """Налоговый контроль за период (по дате ЭСФ): НДС к зачёту, что мешает зачёту, замечания 7-го этапа."""
+    _period(date_from, date_to)
+    s = vat_summary.build(ctx, date_from, date_to)
+    invs = {i.id: i for i in ctx.db.scalars(vat_summary.period_invoices(ctx, date_from, date_to, direction=None))}
+    runs = vat_summary.latest_runs(ctx, list(invs))
     findings = []
-    vat_credit = vat_blocked = 0.0
     for r in runs.values():
-        inv = invs.get(r.invoice_id)
-        if not inv:
-            continue
-        tax = (r.context or {}).get("tax", {})
-        if tax.get("vat_credit_allowed"):
-            vat_credit += tax.get("vat_credit") or 0
-        elif inv.direction == "in":
-            vat_blocked += inv.vat_amount or 0
+        inv = invs[r.invoice_id]
         for f in r.findings:
             if f.stage == 7:
                 findings.append({**to_dict(f), "invoice_id": inv.id, "invoice_number": inv.number, "invoice_date": inv.date,
-                                 "seller_name": inv.seller_name})
+                                 "seller_name": inv.seller_name, "needs_recheck": bool(inv.needs_recheck)})
     order = {"red": 0, "orange": 1, "yellow": 2, "info": 3}
     findings.sort(key=lambda f: order.get(f["severity"], 9))
-    return {"vat_credit_allowed": round(vat_credit, 2), "vat_not_confirmed": round(vat_blocked, 2), "findings": findings,
-            "regime": ctx.org.tax_regime, "vat_payer": ctx.org.vat_payer}
+    t = s["totals"]
+    return {**s, "vat_credit_allowed": t["allowed"], "vat_not_confirmed": t["blocked"], "vat_not_checked": t["not_checked"],
+            "findings": findings}
 
 
 @router.get("/verification/queue")

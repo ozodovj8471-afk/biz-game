@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 from app.models import (Contract, Counterparty, Invoice, InvoicePrimaryLink, OsvBalance, VerificationFinding, VerificationRun,
                         VERIFICATION_STATUSES)
 from app.services.normalize import money
+from app.services import vat_summary
 from app.services.payments import counterparty_balance
 from app.services.terms import effective_terms, value
 
@@ -22,8 +23,13 @@ REPORTS = {
     "unconfirmed_operations": "Неподтверждённые операции",
     "supplier_debt": "Задолженность поставщикам",
     "tax_results": "Результаты налогового контроля",
+    "vat_by_month": "НДС по входящим ЭСФ по месяцам",
     "osv_reconciliation": "Сверка задолженности с ОСВ 1С (счёт 6010)",
 }
+
+# отчёты по ЭСФ — к ним применяется период (по дате ЭСФ); договоры, задолженность и ОСВ строятся на текущую дату
+PERIOD_REPORTS = {"invoices_without_contract", "invoices_with_discrepancies", "missing_primary", "documents_to_request",
+                  "unconfirmed_operations", "tax_results", "vat_by_month"}
 
 C = lambda key, title, t="text": {"key": key, "title": title, "type": t}  # noqa: E731
 
@@ -57,7 +63,15 @@ CONTRACT_COLS = [C("number", "№ договора"), C("date", "Дата", "dat
                  C("used", "Выставлено ЭСФ", "money"), C("remaining", "Остаток лимита", "money")]
 
 
-def build(ctx, key: str, today: date | None = None) -> dict:
+def build(ctx, key: str, today: date | None = None, date_from: date | None = None, date_to: date | None = None) -> dict:
+    if key in PERIOD_REPORTS and (date_from or date_to):
+        rep = _build(ctx, key, today, date_from, date_to)
+        rep["title"] += vat_summary.period_label(date_from, date_to)
+        return rep
+    return _build(ctx, key, today, None, None)
+
+
+def _build(ctx, key, today, date_from, date_to) -> dict:
     today = today or date.today()
     db = ctx.db
     if key in ("active_contracts", "expired_contracts", "contracts_over_limit"):
@@ -73,9 +87,7 @@ def build(ctx, key: str, today: date | None = None) -> dict:
                 rows.append(r)
         return {"title": REPORTS[key], "columns": CONTRACT_COLS, "rows": rows}
 
-    inv_q = (select(Invoice).options(selectinload(Invoice.counterparty))
-             .where(Invoice.organization_id == ctx.org_id, Invoice.archived_at.is_(None), Invoice.direction == "in")
-             .order_by(Invoice.date.desc()))
+    inv_q = vat_summary.period_invoices(ctx, date_from, date_to).order_by(Invoice.date.desc())
     inv_cols = [C("number", "№ ЭСФ"), C("date", "Дата", "date"), C("counterparty", "Поставщик"), C("inn", "ИНН"),
                 C("total", "Сумма с НДС", "money"), C("vat", "НДС", "money"), C("status", "Статус проверки"), C("note", "Примечание")]
 
@@ -153,6 +165,8 @@ def build(ctx, key: str, today: date | None = None) -> dict:
             C("system", "Задолженность по системе", "money"), C("diff", "Разница", "money"), C("note", "Результат")]}
     if key == "documents_to_request":
         return _documents_to_request(ctx, inv_q)
+    if key == "vat_by_month":
+        return _vat_by_month(ctx, date_from, date_to)
     raise KeyError(key)
 
 
@@ -195,6 +209,24 @@ def _documents_to_request(ctx, inv_q) -> dict:
     return {"title": REPORTS["documents_to_request"], "rows": rows, "columns": [
         C("counterparty", "Контрагент"), C("inn", "ИНН"), C("document", "Что запросить"), C("why", "Причина"),
         C("invoices", "ЭСФ"), C("count", "Кол-во ЭСФ", "int"), C("total", "Сумма ЭСФ с НДС", "money")]}
+
+
+def _vat_by_month(ctx, date_from, date_to) -> dict:
+    s = vat_summary.build(ctx, date_from, date_to)
+
+    def row(label, m):
+        return {"month": label, "count": m["count"], "total": m["total"], "vat": m["vat"], "allowed": m["allowed"],
+                "blocked": m["blocked"], "not_checked": m["not_checked"], "recheck": m["recheck"],
+                "reasons": "; ".join(f"{r['reason']} — {r['count']} ЭСФ, НДС {r['vat']:,.2f}".replace(",", " ")
+                                     for r in m["reasons"])}
+    rows = [row(m["month"], m) for m in s["months"]]
+    if len(rows) > 1:
+        rows.append(row("Итого", s["totals"]))
+    return {"title": REPORTS["vat_by_month"], "rows": rows, "columns": [
+        C("month", "Месяц (по дате ЭСФ)"), C("count", "ЭСФ", "int"), C("total", "Сумма с НДС", "money"), C("vat", "НДС по ЭСФ", "money"),
+        C("allowed", "НДС может быть принят к зачёту", "money"), C("blocked", "НДС не к зачёту по проверке", "money"),
+        C("not_checked", "НДС по непроверенным ЭСФ", "money"), C("recheck", "Требуют перепроверки", "int"),
+        C("reasons", "Что мешает зачёту")]}
 
 
 def _fmt(v, t):
