@@ -171,6 +171,9 @@ def split_clauses(text: str) -> list[dict]:
                 top_dotted = dotted
             elif top_dotted and not dotted:
                 m = None  # разделы «2.», а строка «1 Этикетки шт 6 000 …» — строка таблицы внутри пункта
+        if m and clauses and clauses[-1]["text"] and re.search(r"(?:\bп|\bпп|\bпункт\w*|\bраздел\w*|\bстать\w*|\bсм)\.?\s*$",
+                                                             clauses[-1]["text"], re.I) and m.group(2)[:1].islower():
+            m = None  # перенос строки внутри ссылки: «…указанных в п.» / «1.1 настоящего Договора, …»
         if m and not re.match(r"^\d{1,2}\.\d{1,2}\.\d{2,4}", line):  # не дата
             number, rest = m.group(1), m.group(2)
             is_section = "." not in number and (rest.isupper() or len(rest) < 70)
@@ -208,6 +211,11 @@ def categorize(s: str, default: str = "other") -> str:
     return default
 
 
+# в разделе «Предмет» «принять и оплатить» — общая формула; условием оплаты подпункт считается при наличии конкретики
+PAYMENT_SPECIFICS = re.compile(r"в\s+течени[еи]|не\s+позднее|предоплат|предварительн\w*\s+оплат|аванс|\d\s*%|расч[её]тн\w*\s+сч[её]т"
+                               r"|ежемесячн|числа\s+(?:текущего|следующего|каждого)|по\s+факту|в\s+порядке", re.I)
+
+
 def clauses_of(clauses: list[dict], cat: str) -> list[dict]:
     """Пункты категории из раздела договора этой категории; если такого раздела нет — подпункты других разделов,
     чей собственный текст относится к категории (приёмка в разделе «Стоимость» и т.п.). Вложенные подпункты
@@ -215,7 +223,8 @@ def clauses_of(clauses: list[dict], cat: str) -> list[dict]:
     main = [c for c in clauses if c["number"] and "." in c["number"] and not c.get("appendix")]
     sel = [c for c in main if c.get("section") == cat] or [c for c in main if c["category"] == cat]
     if not sel:
-        sel = [c for c in main if c.get("own") == cat and c["category"] in OWN_PARENTS.get(cat, set())]
+        sel = [c for c in main if c.get("own") == cat and c["category"] in OWN_PARENTS.get(cat, set())
+               and not (cat == "payment" and c["category"] == "subject" and not PAYMENT_SPECIFICS.search(c["text"]))]
     nums = {c["number"] for c in sel}
     for c in main:
         if c["number"] not in nums and any(c["number"].startswith(n + ".") for n in nums):
@@ -325,6 +334,31 @@ def role_by_name(text: str, name: str | None) -> str | None:
     return None
 
 
+ORG_FORM = r"(?:ООО|ОАО|ЗАО|АО|ЧП|ИП|СП|ЧУП|ГУП|ДП|ТОО|МЧЖ|MChJ|MCHJ|AJ|XK|YaTT|ЯТТ|OOO|LLC)"
+PARTY_NAME = ORG_FORM + r"(?:\s+" + ORG_FORM + r")?\s*[«\"„“][^»\"”\n]{2,80}[»\"”](?:[»\"”])?"
+
+
+def party_names(text: str) -> dict:
+    """Наименования сторон из преамбулы: {"seller": "ООО «…»", "buyer": "…"} по формулам
+    «ООО «X», именуемое в дальнейшем «Поставщик»» и «Исполнитель ООО «X»»."""
+    pre = (text or "")[:2500]
+    out: dict = {}
+
+    def role_of(word: str):
+        w = word.lower()
+        return "seller" if w.startswith(SELLER_WORDS + NAMED_SELLER_WORDS) else "buyer" if w.startswith(BUYER_WORDS) else None
+
+    for m in re.finditer("(" + PARTY_NAME + r")[^.;]{0,250}?именуем\w*\s+в\s+дальнейшем\s+[«\"]?(\w+)", pre):
+        r = role_of(m.group(2))
+        if r and r not in out:
+            out[r] = re.sub(r"\s+", " ", m.group(1)).strip()
+    for m in re.finditer(r"(?im)^\s*(\w+)\s+(" + PARTY_NAME + ")", pre):
+        r = role_of(m.group(1))
+        if r and r not in out:
+            out[r] = re.sub(r"\s+", " ", m.group(2)).strip()
+    return out
+
+
 def find_accounts(text: str) -> list[str]:
     return list(dict.fromkeys(re.findall(r"(?<!\d)(\d{20})(?!\d)", (text or "").replace(" ", ""))))
 
@@ -408,6 +442,10 @@ def parse_contract(text: str, own_inn: str | None = None, own_name: str | None =
                                    "поставщик) — укажите направление вручную")
     if others:
         res["counterparty_inn"] = others[0]["inn"]
+    names = party_names(text)
+    cp_role = {"purchase": "seller", "sale": "buyer"}.get(res.get("direction"))
+    if cp_role and names.get(cp_role):
+        res["counterparty_name"] = names[cp_role][:500]
     res["bank_accounts"] = find_accounts(text)
 
     # Предмет

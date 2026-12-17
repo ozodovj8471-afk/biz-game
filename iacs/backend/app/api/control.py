@@ -28,7 +28,7 @@ def meta(user: User = Depends(get_current_user)):
     from app.models.core import ROLE_TITLES
 
     return {k.lower(): getattr(d, k) for k in ("CONTRACT_AMOUNT_TYPES", "SUBJECT_TYPES", "REQUIRED_DOC_TYPES", "PRIMARY_DOC_TYPES",
-                                                "ESF_STATUSES", "VERIFICATION_STATUSES", "DECISIONS", "NORM_STATUSES")} | {
+                                                "ESF_STATUSES", "INVOICE_SOURCES", "VERIFICATION_STATUSES", "DECISIONS", "NORM_STATUSES")} | {
         "roles": ROLE_TITLES, "import_kinds": IMPORT_KINDS, "reports": reports.REPORTS}
 
 

@@ -65,7 +65,7 @@ def _contract(ctx, f, body, stamp, out) -> dict:
     from app.services.importers import _jsonable
 
     p = parsing.parse_contract(body, ctx.org.inn, ctx.org.name)
-    cp = _counterparty(ctx, p.get("counterparty_inn"))
+    cp = _counterparty(ctx, p.get("counterparty_inn"), p.get("counterparty_name"))
     if not cp:
         out["message"] = "ИНН контрагента в тексте не найден — загрузите договор через форму и выберите контрагента"
         return out

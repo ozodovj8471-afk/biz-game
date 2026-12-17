@@ -4,7 +4,7 @@ import { PlusOutlined, EditOutlined } from "@ant-design/icons";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, showErr } from "../api";
 import { ArchiveButton, KV, PageTitle, useLoad } from "../components/common";
-import { fmtDate, fmtDateTime, fmtMoney, SeverityTag, StatusTag } from "../utils";
+import { CONTRACT_STATUSES, fmtDate, fmtDateTime, fmtMoney, RESOLUTIONS, SeverityTag, StatusTag } from "../utils";
 import { useAuth } from "../auth";
 
 export const CP_STATUSES: Record<string, [string, string]> = {
@@ -78,7 +78,7 @@ export function Counterparties() {
 export function CounterpartyCard() {
   const { id } = useParams();
   const nav = useNavigate();
-  const { can } = useAuth();
+  const { can, meta } = useAuth();
   const [edit, setEdit] = useState(false);
   const { data, reload } = useLoad<any>(`/counterparties/${id}`);
   if (!data) return null;
@@ -89,7 +89,7 @@ export function CounterpartyCard() {
     { title: "Направление", dataIndex: "direction", render: (d: string) => (d === "in" ? "входящая" : "исходящая") },
     { title: "Сумма", dataIndex: "total_amount", align: "right" as const, render: (v: number, r: any) => fmtMoney(v, r.currency) },
     { title: "Проверка", dataIndex: "verification_status", render: (s: string) => <StatusTag status={s} /> },
-    { title: "Решение", dataIndex: "decision_status", render: (s: string) => s || "—" },
+    { title: "Решение", dataIndex: "decision_status", render: (s: string) => (s && meta.decisions?.[s]) || s || "—" },
   ];
   return (
     <>
@@ -125,7 +125,7 @@ export function CounterpartyCard() {
               onRow={(r) => ({ onClick: () => nav(`/contracts/${r.id}`), className: "clickable" })}
               columns={[{ title: "Договор", render: (_, r) => `№ ${r.number} от ${fmtDate(r.date)}` }, { title: "Предмет", dataIndex: "subject", ellipsis: true },
                 { title: "Сумма", dataIndex: "amount", align: "right", render: (v, r) => fmtMoney(v, r.currency) },
-                { title: "Действует до", dataIndex: "valid_to", render: fmtDate }, { title: "Статус", dataIndex: "status" }]} />) },
+                { title: "Действует до", dataIndex: "valid_to", render: fmtDate }, { title: "Статус", dataIndex: "status", render: (s) => CONTRACT_STATUSES[s] || s }]} />) },
           { key: "s", label: `Доп. соглашения (${data.supplements.length})`, children: (
             <Table<any> size="small" rowKey="id" dataSource={data.supplements} pagination={false}
               columns={[{ title: "ДС", render: (_, r) => `№ ${r.number} от ${fmtDate(r.date)}` }, { title: "Вступает в силу", dataIndex: "effective_from", render: fmtDate },
@@ -147,7 +147,7 @@ export function CounterpartyCard() {
             <Table<any> size="small" rowKey={(r) => `${r.run_id}-${r.title}`} dataSource={data.errors}
               columns={[{ title: "Уровень", dataIndex: "severity", render: (s) => <SeverityTag s={s} /> }, { title: "Замечание", dataIndex: "title" },
                 { title: "ЭСФ", dataIndex: "invoice_id", render: (v) => <Link to={`/invoices/${v}`}>открыть</Link> },
-                { title: "Статус", dataIndex: "resolution_status" }, { title: "Проверка", dataIndex: "run_at", render: fmtDateTime }]} />) },
+                { title: "Статус", dataIndex: "resolution_status", render: (s) => RESOLUTIONS[s] || s }, { title: "Проверка", dataIndex: "run_at", render: fmtDateTime }]} />) },
           { key: "v", label: "Результаты проверок", children: (
             <Table<any> size="small" rowKey="id" dataSource={data.verifications}
               columns={[{ title: "Дата", dataIndex: "run_at", render: fmtDateTime }, { title: "Статус", dataIndex: "status", render: (s) => <StatusTag status={s} /> },

@@ -163,7 +163,7 @@ const CAT_TITLES: Record<string, string> = {
 
 export function ContractCard() {
   const { id } = useParams();
-  const { can } = useAuth();
+  const { can, meta } = useAuth();
   const [onDate, setOnDate] = useState<string | undefined>();
   const { data, reload } = useLoad<any>(`/contracts/${id}`, { on_date: onDate });
   const [edit, setEdit] = useState(false);
@@ -229,7 +229,7 @@ export function ContractCard() {
                 dataSource={Object.entries(t).map(([f, v]: any) => ({ f, ...v }))}
                 columns={[
                   { title: "Условие", dataIndex: "f", render: (f) => data.field_titles[f] || f },
-                  { title: "Значение", dataIndex: "value", render: (v, r: any) => (r.f === "amount" ? fmtMoney(v) : r.f === "valid_to" ? fmtDate(v) : String(v ?? "—")) },
+                  { title: "Значение", dataIndex: "value", render: (v, r: any) => (r.f === "amount" ? fmtMoney(v) : r.f === "valid_to" ? fmtDate(v) : r.f === "amount_type" ? (meta.contract_amount_types?.[v] || v) : r.f === "monthly_amount" ? fmtMoney(v) : String(v ?? "—")) },
                   { title: "Источник", dataIndex: "source", render: (s, r: any) => (r.supplement_id ? <Tag color="blue">{s}</Tag> : s) },
                 ]} />
               {!!data.effective_terms.future_supplements.length && (
@@ -291,7 +291,7 @@ export function ContractCard() {
                   { title: "Сумма", dataIndex: "total_amount", align: "right", render: (v) => fmtMoney(v) }, { title: "Проверка", dataIndex: "verification_status", render: (s) => <StatusTag status={s} /> }]} />
               <Typography.Title level={5} style={{ marginTop: 16 }}>Первичные документы</Typography.Title>
               <Table<any> size="small" rowKey="id" dataSource={data.primary_documents} pagination={false}
-                columns={[{ title: "Документ", render: (_, r) => `№ ${r.number} от ${fmtDate(r.date)}` }, { title: "Тип", dataIndex: "doc_type" }, { title: "Сумма", dataIndex: "total_amount", render: (v) => fmtMoney(v) }]} />
+                columns={[{ title: "Документ", render: (_, r) => `№ ${r.number} от ${fmtDate(r.date)}` }, { title: "Тип", dataIndex: "doc_type", render: (t) => meta.primary_doc_types?.[t] || t }, { title: "Сумма", dataIndex: "total_amount", render: (v) => fmtMoney(v) }]} />
               <Typography.Title level={5} style={{ marginTop: 16 }}>Платежи</Typography.Title>
               <Table<any> size="small" rowKey="id" dataSource={data.payments} pagination={false}
                 columns={[{ title: "Платёж", render: (_, r) => `№ ${r.number || "б/н"} от ${fmtDate(r.date)}` }, { title: "Сумма", dataIndex: "amount", render: (v) => fmtMoney(v) }, { title: "Назначение", dataIndex: "purpose" }]} />

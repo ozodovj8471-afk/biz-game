@@ -207,6 +207,8 @@ class PrimaryDocumentItem(Base):
 
 # ---------------------------------------------------------------- ЭСФ
 
+INVOICE_SOURCES = {"manual": "Введена вручную", "pdf": "Загружена из файла (PDF/скан)", "esf_json": "JSON ЭСФ (Didox / роуминг)",
+                   "didox_excel": "Реестр Didox (Excel)"}
 ESF_STATUSES = {"signed": "Подписан", "unsigned": "Не подписан", "rejected": "Отклонён",
                 "cancelled": "Отозван/аннулирован", "unknown": "Неизвестно"}
 VERIFICATION_STATUSES = {"pending": "Ожидает проверки", "green": "ЗЕЛЁНЫЙ", "yellow": "ЖЁЛТЫЙ",

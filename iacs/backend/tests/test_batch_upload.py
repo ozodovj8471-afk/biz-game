@@ -25,6 +25,8 @@ def test_batch_upload_contracts_and_acts(org):
 
     c = api.get(f"/contracts/{res['dogovor.pdf']['object']['id']}")["contract"]
     assert c["status"] == "draft" and c["number"] == "П-15" and c["file_id"]
+    assert api.get(f"/counterparties/{c['counterparty_id']}")["counterparty"]["name"] == "ООО «Поставщик»"
+    assert c["payment_terms"] is None  # «принять и оплатить» в предмете договора — не условие оплаты
     p = next(x for x in api.get("/primary-documents") if x["id"] == res["akt.pdf"]["object"]["id"])
     assert p["contract_id"] == c["id"] and p["total_amount"] == 112000 and p["vat_amount"] == 12000 and p["direction"] == "in"
 
@@ -39,3 +41,16 @@ def test_spaced_contract_title_number():
     p = parse_contract("Д О Г О В О Р № 4\nг. Ташкент. «12» сентября 2025 г.\n1 2 3 4 5\n"
                        "Исполнитель ИНН 300000025 и Заказчик ИНН 300000017 заключили договор.", "300000017", "Бета")
     assert (p["number"], str(p["date"])) == ("4", "2025-09-12")
+
+
+def test_party_names_and_wrapped_clause_reference():
+    from app.services.parsing import party_names, split_clauses
+
+    assert party_names("ЧП «Мастер Л.Ш.» именуемое в дальнейшем «Исполнитель» в лице предпринимателя, и ООО «Бета» в лице "
+                       "директора, именуемый в дальнейшем «Заказчик»") == {"seller": "ЧП «Мастер Л.Ш.»", "buyer": "ООО «Бета»"}
+    assert party_names("ДОГОВОР № 1\nЗаказчик ИП ООО «Икс Тех», в лице директора\nИсполнитель ООО «Альфа», в лице") == \
+        {"buyer": "ИП ООО «Икс Тех»", "seller": "ООО «Альфа»"}
+    cl = split_clauses("1. ПРЕДМЕТ\n1.1. Банк оказывает услуги.\n2. СТОИМОСТЬ\n2.1. За услуги, оказанные в соответствии с пунктом\n"
+                       "1.1 настоящего Договора, Пользователь выплачивает Банку 0,8 %.\n2.2. Оплата удержанием.")
+    assert [c["number"] for c in cl] == ["1", "1.1", "2", "2.1", "2.2"]
+    assert "0,8 %" in cl[3]["text"]

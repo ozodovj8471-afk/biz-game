@@ -35,15 +35,23 @@ def remember_pinfl(ctx, cp: Counterparty | None, tin: str | None, why: str) -> N
     cp.pinfl = tin
 
 
+PLACEHOLDER = "Контрагент ИНН "
+
+
 def get_or_create_counterparty(ctx, inn: str | None, name: str | None, **extra) -> tuple[Counterparty | None, bool]:
     """Определяет контрагента по ИНН; при отсутствии — создаёт карточку со статусом «new». Без ИНН — None."""
     cp = find_counterparty(ctx, inn)
     if cp:
+        if name and cp.name.startswith(PLACEHOLDER) and not name.startswith(PLACEHOLDER):
+            # карточка создана без наименования — подставляем найденное; настоящее наименование не перезаписывается
+            audit.log(ctx, "update", "counterparty", cp.id, name[:500], {"name": [cp.name, name[:500]]},
+                      details="Наименование определено по загруженному документу")
+            cp.name = name[:500]
         return cp, False
     inn = norm_inn(inn)
     if not inn:
         return None, False
-    cp = Counterparty(organization_id=ctx.org_id, inn=inn, name=(name or f"Контрагент ИНН {inn}")[:500],
+    cp = Counterparty(organization_id=ctx.org_id, inn=inn, name=(name or f"{PLACEHOLDER}{inn}")[:500],
                       status="new", created_by=ctx.user.id,
                       **{k: v for k, v in extra.items() if v not in (None, "") and hasattr(Counterparty, k)})
     ctx.db.add(cp)

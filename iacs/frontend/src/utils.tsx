@@ -57,4 +57,6 @@ export function NormStatus({ s }: { s?: string }) {
   return <Tag color="red">требует проверки</Tag>;
 }
 
+export const CONTRACT_STATUSES: Record<string, string> = { draft: "Проект", active: "Действует", terminated: "Расторгнут" };
+export const RESOLUTIONS: Record<string, string> = { open: "Открыто", resolved: "Устранено", accepted: "Риск принят" };
 export const DIRECTIONS: Record<string, string> = { purchase: "Закупка (мы покупатель)", sale: "Продажа (мы продавец)" };

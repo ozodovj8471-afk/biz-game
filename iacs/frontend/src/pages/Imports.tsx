@@ -56,7 +56,7 @@ export default function Imports() {
       </Row>
       <Card size="small" title="История импорта" style={{ marginTop: 16 }}>
         <Table<any> size="small" rowKey="id" dataSource={data?.batches || []}
-          columns={[{ title: "Дата", dataIndex: "created_at", render: fmtDateTime }, { title: "Источник", dataIndex: "source", render: (s) => <Tag>{s}</Tag> },
+          columns={[{ title: "Дата", dataIndex: "created_at", render: fmtDateTime }, { title: "Источник", dataIndex: "source", render: (s) => <Tag>{meta.import_kinds?.[s] || s}</Tag> },
             { title: "Кто", dataIndex: "user" }, { title: "Итог", dataIndex: "stats", render: (s) => statsText(s) },
             { title: "Ошибок", dataIndex: "errors", render: (e) => e?.length || 0 }]} />
       </Card>

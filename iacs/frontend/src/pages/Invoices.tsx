@@ -211,7 +211,7 @@ export function InvoiceCard() {
               </Space>],
               ["Договор в ЭСФ", inv.contract_number ? `№ ${inv.contract_number} от ${fmtDate(inv.contract_date)}` : "не указан"],
               ["Сумма", <b>{fmtMoney(inv.total_amount, inv.currency)}</b>], ["Без НДС / НДС", `${fmtMoney(inv.amount_without_vat)} / ${fmtMoney(inv.vat_amount)}`],
-              ["Оплачено", fmtMoney(inv.paid)], ["Статус в системе ЭСФ", meta.esf_statuses?.[inv.esf_status]], ["Источник", inv.source],
+              ["Оплачено", fmtMoney(inv.paid)], ["Статус в системе ЭСФ", meta.esf_statuses?.[inv.esf_status]], ["Источник", meta.invoice_sources?.[inv.source] || inv.source],
             ]} />
           </Card>
         </Col>
