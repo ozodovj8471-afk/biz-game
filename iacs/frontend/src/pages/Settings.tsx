@@ -107,7 +107,7 @@ function Credentials() {
       <Form form={form} layout="inline" style={{ marginBottom: 12 }} onFinish={async (v) => {
         try { await api.post("/credentials", v); message.success("Ключ сохранён"); form.resetFields(); reload(); } catch (e) { showErr(e); }
       }}>
-        <Form.Item name="provider" initialValue="anthropic"><Select style={{ width: 160 }} options={[{ value: "anthropic", label: "Anthropic (AI)" }, { value: "didox", label: "Didox" }]} /></Form.Item>
+        <Form.Item name="provider" initialValue="anthropic" hidden><Input /></Form.Item>
         <Form.Item name="secret" rules={[{ required: true }]}><Input.Password style={{ width: 360 }} placeholder="Ключ API" /></Form.Item>
         <Form.Item name="label"><Input placeholder="Описание" /></Form.Item>
         {me?.is_superadmin && <Form.Item name="global_scope" valuePropName="checked"><Checkbox>для всех организаций</Checkbox></Form.Item>}

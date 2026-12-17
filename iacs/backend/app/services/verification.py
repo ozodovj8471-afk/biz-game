@@ -269,8 +269,20 @@ class Checker:
         elif self.specs:
             self.ok(2, f"Спецификаций к договору: {len(self.specs)}")
 
+    @property
+    def no_lines(self) -> bool:
+        """ЭСФ из реестра Didox (Excel): товарных строк в выгрузке нет, есть только итоги."""
+        return self.inv.source == "didox_excel"
+
     def _check_subject(self):
         c, inv = self.contract, self.inv
+        if self.no_lines:
+            self.add(2, "info", "lines_not_loaded", "Предмет и позиции ЭСФ не проверены",
+                     "ЭСФ загружена из реестра Didox (Excel), в котором нет товарных строк. Соответствие предмету договора, "
+                     "ценам спецификации и строкам актов не проверялось; суммы, договор, лимит, акты и оплата проверены.",
+                     action="Для полной проверки загрузите JSON этой ЭСФ из Didox (раздел «Входящие ЭСФ») — "
+                            "запись дополнится строками без дублирования.")
+            return
         subject = value(self.terms, "subject") or ""
         corpus = subject + " " + " ".join(cl.text for cl in c.clauses if cl.category == "subject")
         corpus += " " + " ".join(i.name for s in linking.contract_specifications(self.ctx, c) for i in s.items)
@@ -464,7 +476,7 @@ class Checker:
             self.ok(3, "Дублей по номеру/дате/ИНН не найдено")
 
     def _check_spec_prices(self):
-        if not self.specs:
+        if not self.specs or self.no_lines:
             return
         inv = self.inv
         linked = set(self.db.scalars(select(InvoiceSpecificationLink.specification_id).where(InvoiceSpecificationLink.invoice_id == inv.id)))
@@ -582,7 +594,7 @@ class Checker:
 
     def _compare_items(self, docs):
         doc_items = [(d, i) for d in docs for i in d.items]
-        if not doc_items or not self.inv.items:
+        if not doc_items or not self.inv.items or self.no_lines:
             return
         problems = []
         for it in self.inv.items:

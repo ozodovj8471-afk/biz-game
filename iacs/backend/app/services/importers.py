@@ -106,6 +106,8 @@ def create_invoice_from_parsed(ctx, data: dict, source: str, file_id: int | None
     direction = "out" if data.get("seller_inn") == own else "in"
     existing = _existing_invoice(ctx, data.get("seller_inn"), data.get("number"), data.get("date"), data.get("external_id"))
     if existing:
+        if existing.source == "didox_excel" and source != "didox_excel" and data.get("items"):
+            _add_lines(ctx, existing, data, source, file_id)
         return existing, False
     cp_inn, cp_name = (data.get("seller_inn"), data.get("seller_name")) if direction == "in" else (data.get("buyer_inn"), data.get("buyer_name"))
     extra = {}
@@ -133,6 +135,28 @@ def create_invoice_from_parsed(ctx, data: dict, source: str, file_id: int | None
     return inv, True
 
 
+def _add_lines(ctx, inv: Invoice, data: dict, source: str, file_id: int | None) -> None:
+    """ЭСФ, ранее загруженная из реестра Didox (только итоги), дополняется строками из JSON того же документа.
+    Суммы берутся из JSON (полный документ); изменения фиксируются в журнале, проверку нужно выполнить заново."""
+    vals = {k: data.get(k) for k in ("amount_without_vat", "vat_amount", "total_amount") if data.get(k) is not None}
+    vals.update(source=source, file_id=file_id or inv.file_id, verification_status="pending", decision_status=None)
+    for k in ("external_id", "contract_number", "contract_date", "seller_name", "buyer_name"):
+        if data.get(k) and not getattr(inv, k):
+            vals[k] = str(data[k]) if k == "external_id" else data[k]
+    if data.get("raw"):
+        inv.raw = data["raw"]
+    ch = audit.apply_changes(inv, vals)
+    inv.items.clear()
+    ctx.db.flush()
+    for it in data["items"]:
+        inv.items.append(InvoiceItem(**{k: it.get(k) for k in ("position", "catalog_code", "name", "unit", "quantity", "price",
+                                                                "amount", "vat_rate", "vat_amount", "total")}))
+    ctx.db.flush()
+    audit.log(ctx, "update", "invoice", inv.id, f"ЭСФ № {inv.number}", {**ch, "items": [None, len(data["items"])]},
+              details="Строки ЭСФ добавлены из JSON (ранее загружена из реестра Didox)")
+    inv._lines_added = True
+
+
 def import_esf_json(ctx, obj, file_id) -> dict:
     docs = obj if isinstance(obj, list) else [obj]
     stats, errors, ids = {"created": 0, "existing": 0}, [], []
@@ -147,6 +171,8 @@ def import_esf_json(ctx, obj, file_id) -> dict:
                 data["esf_status"] = esf_status(st) if st else "unknown"
                 data["raw"] = d if isinstance(d, dict) else None
                 inv, created = create_invoice_from_parsed(ctx, data, "esf_json", file_id)
+                if getattr(inv, "_lines_added", False):
+                    stats["lines_added"] = stats.get("lines_added", 0) + 1
                 stats["created" if created else "existing"] += 1
                 ids.append(inv.id)
         except Exception as e:  # строка с ошибкой не прерывает импорт

@@ -195,8 +195,9 @@ def list_creds(ctx: OrgContext = Depends(get_org_context)):
 @router.post("/credentials")
 def add_cred(data: CredIn, ctx: OrgContext = Depends(get_org_context)):
     ctx.require("manage_members")
-    if data.provider not in ("anthropic", "didox"):
-        raise HTTPException(400, "Поддерживаемые провайдеры: anthropic, didox")
+    if data.provider != "anthropic":
+        # Didox: партнёрского доступа к API нет — ЭСФ загружаются из выгрузок Excel/JSON.
+        raise HTTPException(400, "Поддерживается только ключ Anthropic (AI). Данные Didox загружаются через «Импорт»")
     if data.global_scope and not ctx.user.is_superadmin:
         raise HTTPException(403, "Глобальный ключ может добавить только администратор системы")
     org_id = None if data.global_scope else ctx.org_id

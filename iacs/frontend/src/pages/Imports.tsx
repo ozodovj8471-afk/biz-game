@@ -45,7 +45,7 @@ export default function Imports() {
             }} />
             {result && (
               <Alert style={{ marginTop: 12 }} type={result.errors?.length ? "warning" : "success"} showIcon
-                message={"Результат: " + Object.entries(result.stats || {}).map(([k, v]) => `${{ created: "создано", existing: "уже было", updated: "обновлено", skipped: "пропущено" }[k] || k}: ${v}`).join(", ")}
+                message={"Результат: " + Object.entries(result.stats || {}).map(([k, v]) => `${{ lines_added: "дополнено строками", created: "создано", existing: "уже было", updated: "обновлено", skipped: "пропущено" }[k] || k}: ${v}`).join(", ")}
                 description={result.errors?.length ? <ul style={{ margin: 0 }}>{result.errors.slice(0, 30).map((e: any, i: number) => <li key={i}>Строка {e.row}: {e.error}</li>)}</ul> : undefined} />
             )}
           </Card>

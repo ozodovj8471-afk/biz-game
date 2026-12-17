@@ -84,3 +84,30 @@ def test_contract_redactions_compare(org):
     assert len(reds) == 2
     cmp = api.get(f"/contracts/{cid}/compare", params={"a": reds[0]["id"], "b": reds[1]["id"]})
     assert any("2.2" in str(x) for x in cmp["changed"]), cmp
+
+
+def test_didox_registry_then_json_adds_lines(org):
+    """Реестр Excel без строк: нет ложного «несоответствия предмету»; JSON той же ЭСФ дополняет строки без дубля."""
+    import json as _json
+    api, o = org
+    s = next_inn()
+    api.post("/contracts", {"counterparty_inn": s, "number": "9/2026", "date": "2026-01-10", "subject": "Поставка цемента",
+                            "subject_type": "goods", "amount": 50_000_000, "valid_to": "2026-12-31"})
+    upload(api, "didox_registry", [["Номер документа", "Дата документа", "ИНН продавца", "Продавец", "ИНН покупателя", "Договор",
+                                    "Стоимость поставки", "Сумма НДС", "Стоимость поставки с учетом НДС", "Статус"],
+                                   ["Z-1", "20.02.2026", s, "ООО «Цемент»", o["inn"], "№ 9/2026 от 10.01.2026",
+                                    "10 000 000", "1 200 000", "11 200 000", "Подписан"]])
+    inv = [i for i in api.get("/invoices") if i["number"] == "Z-1"][0]
+    api.post(f"/invoices/{inv['id']}/verify", {"use_ai": False})
+    codes = {f["code"] for f in api.get(f"/invoices/{inv['id']}")["latest_run"]["findings"]}
+    assert "lines_not_loaded" in codes and "subject_mismatch" not in codes, codes
+    doc = {"FacturaDoc": {"FacturaNo": "Z-1", "FacturaDate": "2026-02-20"}, "SellerTin": s, "BuyerTin": o["inn"],
+           "ProductList": {"Products": [{"OrdNo": 1, "Name": "Цемент М400", "Count": 200, "Summa": 50000, "DeliverySum": 10000000,
+                                         "VatRate": 12, "VatSum": 1200000, "DeliverySumWithVat": 11200000}]}}
+    r = api.post("/invoices/upload", files={"file": ("z1.json", _json.dumps(doc).encode(), "application/json")})
+    assert r["stats"].get("lines_added") == 1 and r["invoice_ids"] == [inv["id"]], r
+    d = api.get(f"/invoices/{inv['id']}")
+    assert len(d["items"]) == 1 and d["items"][0]["name"] == "Цемент М400" and d["invoice"]["esf_status"] == "signed"
+    api.post(f"/invoices/{inv['id']}/verify", {"use_ai": False})
+    codes = {f["code"] for f in api.get(f"/invoices/{inv['id']}")["latest_run"]["findings"]}
+    assert "lines_not_loaded" not in codes and "subject_mismatch" not in codes, codes
