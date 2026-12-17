@@ -9,10 +9,10 @@ import re
 from sqlalchemy import select
 
 from app.core import audit
-from app.models import Contract, Counterparty, ImportBatch, Invoice, InvoiceItem, OsvBalance, Payment, PrimaryDocument
+from app.models import Contract, Counterparty, ImportBatch, Invoice, InvoiceItem, OsvBalance, Payment, PrimaryDocument, PrimaryDocumentItem
 from app.services import linking
 from app.services.normalize import digits, money, norm_docnum, norm_inn, to_date, to_number
-from app.services.parsing import parse_esf_json
+from app.services.parsing import didox_json_kind, parse_act_json, parse_esf_json, parse_waybill_json
 
 
 def low(v) -> str:
@@ -107,6 +107,10 @@ def create_invoice_from_parsed(ctx, data: dict, source: str, file_id: int | None
     direction = "out" if data.get("seller_inn") == own else "in"
     existing = _existing_invoice(ctx, data.get("seller_inn"), data.get("number"), data.get("date"), data.get("external_id"))
     if existing:
+        other_tin = data.get("seller_inn") if existing.direction == "in" else data.get("buyer_inn")
+        if existing.counterparty_id:
+            linking.remember_pinfl(ctx, ctx.db.get(Counterparty, existing.counterparty_id), other_tin,
+                                   f"ПИНФЛ из ЭСФ № {existing.number} (найдена по ID в роуминге)")
         if existing.source == "didox_excel" and source != "didox_excel" and data.get("items"):
             _add_lines(ctx, existing, data, source, file_id)
         return existing, False
@@ -158,47 +162,147 @@ def _add_lines(ctx, inv: Invoice, data: dict, source: str, file_id: int | None) 
     inv._lines_added = True
 
 
-ZIP_MAX_FILES, ZIP_MAX_BYTES = 5000, 200 * 1024 * 1024
+ZIP_MAX_FILES, ZIP_MAX_BYTES, ZIP_MAX_DEPTH = 5000, 300 * 1024 * 1024, 3
 
 
 def json_docs_from_zip(data: bytes) -> list:
-    """Архив с JSON-файлами ЭСФ (массовая выгрузка). Читаются только *.json; размер распаковки ограничен."""
+    """Архив с JSON документов: отдельные *.json или архив документов Didox (ZIP из ZIP-ов: JSON + PDF + подписи .p7s).
+    Читаются только *.json (PDF и подписи не разбираются); глубина вложенности и объём распаковки ограничены."""
     import io
     import json
     import zipfile
 
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile:
-        raise ValueError("Файл не является ZIP-архивом")
-    names = [i for i in zf.infolist() if not i.is_dir() and i.filename.lower().endswith(".json")]
-    if not names:
-        raise ValueError("В архиве нет файлов .json")
-    if len(names) > ZIP_MAX_FILES or sum(i.file_size for i in names) > ZIP_MAX_BYTES:
-        raise ValueError(f"Архив слишком большой (не более {ZIP_MAX_FILES} файлов и 200 МБ в распакованном виде)")
-    docs = []
-    for i in names:
+    docs: list = []
+    budget = {"files": 0, "bytes": 0}
+
+    def walk(blob: bytes, prefix: str, depth: int):
         try:
-            obj = json.loads(zf.read(i).decode("utf-8-sig"))
-        except Exception as e:
-            docs.append({"_zip_error": f"{i.filename}: не удалось прочитать JSON ({e})"})
-            continue
-        docs.extend(obj if isinstance(obj, list) else [obj])
+            zf = zipfile.ZipFile(io.BytesIO(blob))
+        except zipfile.BadZipFile:
+            if depth == 0:
+                raise ValueError("Файл не является ZIP-архивом")
+            docs.append({"_zip_error": f"{prefix}: повреждённый вложенный архив"})
+            return
+        for i in zf.infolist():
+            if i.is_dir():
+                continue
+            name = i.filename.lower()
+            if not (name.endswith(".json") or name.endswith(".zip")):
+                continue
+            budget["files"] += 1
+            budget["bytes"] += i.file_size
+            if budget["files"] > ZIP_MAX_FILES or budget["bytes"] > ZIP_MAX_BYTES:
+                raise ValueError(f"Архив слишком большой (не более {ZIP_MAX_FILES} файлов и 300 МБ в распакованном виде)")
+            path = f"{prefix}/{i.filename}" if prefix else i.filename
+            if name.endswith(".zip"):
+                if depth + 1 < ZIP_MAX_DEPTH:
+                    walk(zf.read(i), path, depth + 1)
+                continue
+            try:
+                obj = json.loads(zf.read(i).decode("utf-8-sig"))
+            except Exception as e:
+                docs.append({"_zip_error": f"{path}: не удалось прочитать JSON ({e})"})
+                continue
+            for o in (obj if isinstance(obj, list) else [obj]):
+                if isinstance(o, dict):
+                    o = {**o, "_source_name": path}
+                docs.append(o)
+
+    walk(data, "", 0)
+    if not docs:
+        raise ValueError("В архиве нет файлов .json")
     return docs
+
+
+def upsert_primary_from_json(ctx, data: dict, file_id, stats: dict) -> PrimaryDocument | None:
+    """Акт/ТТН из JSON роуминга: если документ уже загружен (реестр Didox) — дополняется строками; иначе создаётся."""
+    own = ctx.org.inn
+    if not data["number"] or not data["date"]:
+        raise ValueError("в JSON не найдены номер/дата документа")
+    if own not in (data["seller_inn"], data["buyer_inn"]):
+        raise ValueError(f"ИНН организации {own} не является ни продавцом, ни покупателем — документ другой организации")
+    direction = "out" if data["seller_inn"] == own else "in"
+    cp_inn, cp_name = (data["buyer_inn"], data["buyer_name"]) if direction == "out" else (data["seller_inn"], data["seller_name"])
+    existing = _existing_primary(ctx, data.get("external_id"), None, data["doc_type"], data["number"], data["date"])
+    if existing:
+        cp = ctx.db.get(Counterparty, existing.counterparty_id) if existing.counterparty_id else None
+        linking.remember_pinfl(ctx, cp, cp_inn, f"ПИНФЛ из документа № {data['number']} (найден по ID в роуминге)")
+    else:
+        cp, _ = linking.get_or_create_counterparty(ctx, cp_inn, cp_name)
+        existing = _existing_primary(ctx, None, cp.id if cp else None, data["doc_type"], data["number"], data["date"])
+    cp_id = cp.id if cp else None
+    fields = ("name", "unit", "quantity", "price", "amount", "vat_rate", "vat_amount", "total")
+    if existing:
+        if existing.items:
+            stats["primary_existing"] = stats.get("primary_existing", 0) + 1
+            return existing
+        vals = {k: money(data[k]) for k in ("amount_without_vat", "vat_amount", "total_amount") if data.get(k) is not None}
+        if data.get("text") and not existing.text:
+            vals["text"] = data["text"]
+        if data.get("external_id") and not existing.external_id:
+            vals["external_id"] = str(data["external_id"])
+        if not existing.contract_id:
+            c = _registry_contract(ctx, cp_id, data["contract_number"], data["contract_date"])
+            if c:
+                vals["contract_id"] = c.id
+        ch = audit.apply_changes(existing, vals)
+        for it in data["items"]:
+            existing.items.append(PrimaryDocumentItem(**{k: it.get(k) for k in fields}))
+        ctx.db.flush()
+        audit.log(ctx, "update", "primary_document", existing.id, f"Документ № {existing.number}", {**ch, "items": [0, len(data["items"])]},
+                  details="Строки добавлены из JSON (документ ранее загружен из реестра Didox)")
+        stats["primary_lines_added"] = stats.get("primary_lines_added", 0) + 1
+        return existing
+    contract = _registry_contract(ctx, cp_id, data["contract_number"], data["contract_date"])
+    desc = ["Загружен из JSON (роуминг Didox)"]
+    if data["contract_number"] and not contract:
+        desc.append(f"договор в документе: № {data['contract_number']}"
+                    + (f" от {data['contract_date']:%d.%m.%Y}" if data["contract_date"] else "") + " — в базе не найден, свяжите вручную")
+    if data.get("external_id"):
+        desc.append(f"ID в роуминге: {data['external_id']}")
+    p = PrimaryDocument(organization_id=ctx.org_id, counterparty_id=cp_id, contract_id=contract.id if contract else None,
+                        doc_type=data["doc_type"], direction=direction, number=data["number"][:100], date=data["date"],
+                        amount_without_vat=money(data["amount_without_vat"]), vat_amount=money(data["vat_amount"]),
+                        total_amount=money(data["total_amount"]), signed=True, description="; ".join(desc), text=data.get("text"),
+                        external_id=str(data["external_id"]) if data.get("external_id") else None, file_id=file_id, created_by=ctx.user.id)
+    # статус подписи в JSON не передаётся: считается подписанным, как документ, выгруженный из архива подписанных; статус уточняется реестром
+    for it in data["items"]:
+        p.items.append(PrimaryDocumentItem(**{k: it.get(k) for k in fields}))
+    ctx.db.add(p)
+    ctx.db.flush()
+    audit.log(ctx, "create", "primary_document", p.id, f"Документ № {p.number}",
+              audit.snapshot(p, ["doc_type", "number", "date", "total_amount"]), details="Источник: JSON (роуминг Didox)")
+    stats["primary_created"] = stats.get("primary_created", 0) + 1
+    return p
 
 
 def import_esf_json(ctx, obj, file_id) -> dict:
     docs = obj if isinstance(obj, list) else [obj]
     stats, errors, ids = {"created": 0, "existing": 0}, [], []
+    own = ctx.org.inn
     for i, d in enumerate(docs, 1):
+        src = d.pop("_source_name", None) if isinstance(d, dict) else None
+        where = src or f"документ {i}"
         try:
             if isinstance(d, dict) and "_zip_error" in d:
                 errors.append({"row": i, "error": d["_zip_error"]})
                 continue
-            with ctx.db.begin_nested():  # ошибка в строке откатывает только эту строку
+            kind = didox_json_kind(d)
+            if kind in ("act", "waybill"):
+                with ctx.db.begin_nested():
+                    upsert_primary_from_json(ctx, parse_act_json(d) if kind == "act" else parse_waybill_json(d), file_id, stats)
+                continue
+            if kind == "other" and src:
+                stats["other_skipped"] = stats.get("other_skipped", 0) + 1  # произвольные и прочие документы архива
+                continue
+            with ctx.db.begin_nested():  # ошибка в документе откатывает только этот документ
                 data = parse_esf_json(d)
                 if not data["number"] or not data["date"]:
-                    errors.append({"row": i, "error": "в JSON не найдены номер/дата ЭСФ (FacturaDoc.FacturaNo / FacturaDate)"})
+                    errors.append({"row": i, "error": f"{where}: в JSON не найдены номер/дата ЭСФ (FacturaDoc.FacturaNo / FacturaDate)"})
+                    continue
+                if own not in (data.get("seller_inn"), data.get("buyer_inn")):
+                    errors.append({"row": i, "error": f"{where}: ИНН организации {own} не является ни продавцом, ни покупателем — "
+                                                      "ЭСФ другой организации, не загружена"})
                     continue
                 st = d.get("status") or d.get("Status") if isinstance(d, dict) else None
                 data["esf_status"] = esf_status(st) if st else "unknown"
@@ -208,8 +312,8 @@ def import_esf_json(ctx, obj, file_id) -> dict:
                     stats["lines_added"] = stats.get("lines_added", 0) + 1
                 stats["created" if created else "existing"] += 1
                 ids.append(inv.id)
-        except Exception as e:  # строка с ошибкой не прерывает импорт
-            errors.append({"row": i, "error": str(e)})
+        except Exception as e:  # документ с ошибкой не прерывает импорт
+            errors.append({"row": i, "error": f"{where}: {e}"})
     b = _batch(ctx, "esf_json", file_id, stats, errors)
     return {"batch_id": b.id, "stats": stats, "errors": errors, "invoice_ids": ids}
 
@@ -251,14 +355,25 @@ def _registry_contract(ctx, cp_id, cnum, cdate):
     return found[0] if len(found) == 1 else None
 
 
+def _existing_primary(ctx, external_id, cp_id, doc_type, number, date_) -> PrimaryDocument | None:
+    if external_id:
+        p = ctx.db.scalar(select(PrimaryDocument).where(PrimaryDocument.organization_id == ctx.org_id, PrimaryDocument.archived_at.is_(None),
+                                                       PrimaryDocument.external_id == str(external_id)))
+        if p:
+            return p
+    if not cp_id:
+        return None
+    return next((p for p in ctx.db.scalars(select(PrimaryDocument).where(
+        PrimaryDocument.organization_id == ctx.org_id, PrimaryDocument.counterparty_id == cp_id, PrimaryDocument.doc_type == doc_type,
+        PrimaryDocument.date == date_, PrimaryDocument.archived_at.is_(None)))
+        if norm_docnum(p.number) == norm_docnum(number)), None)
+
+
 def _registry_primary(ctx, kind, data, direction, cp, file_id, stats) -> PrimaryDocument | None:
     """Акт / ТТН из реестра Didox → первичный документ (без строк: реестр их не содержит)."""
     doc_type = "act_services" if kind == "act" else "waybill"
     cp_id = cp.id if cp else None
-    existing = next((p for p in ctx.db.scalars(select(PrimaryDocument).where(
-        PrimaryDocument.organization_id == ctx.org_id, PrimaryDocument.counterparty_id == cp_id, PrimaryDocument.doc_type == doc_type,
-        PrimaryDocument.date == data["date"], PrimaryDocument.archived_at.is_(None)))
-        if norm_docnum(p.number) == norm_docnum(data["number"])), None)
+    existing = _existing_primary(ctx, data.get("external_id"), cp_id, doc_type, data["number"], data["date"])
     signed = data["esf_status"] == "signed"
     if existing:
         if existing.signed != signed and data["esf_status"] != "unknown":
@@ -278,7 +393,7 @@ def _registry_primary(ctx, kind, data, direction, cp, file_id, stats) -> Primary
                         doc_type=doc_type, direction=direction, number=data["number"][:100], date=data["date"],
                         amount_without_vat=money(data["amount_without_vat"]), vat_amount=money(data["vat_amount"]),
                         total_amount=money(data["total_amount"]), signed=signed, description="; ".join(desc),
-                        file_id=file_id, created_by=ctx.user.id)
+                        external_id=(data.get("external_id") or None), file_id=file_id, created_by=ctx.user.id)
     ctx.db.add(p)
     ctx.db.flush()
     audit.log(ctx, "create", "primary_document", p.id, f"Документ № {p.number}",

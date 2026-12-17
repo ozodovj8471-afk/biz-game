@@ -393,7 +393,7 @@ def parse_esf_json(obj) -> dict:
         if total is None and amount is not None:
             total = round(amount + (vat_sum or 0), 2)
         items.append({"position": int(to_number(_ci(p, "OrdNo")) or i), "catalog_code": _ci(p, "CatalogCode"),
-                      "name": str(_ci(p, "Name", "CatalogName", default="")), "unit": str(_ci(p, "MeasureId", "Unit", default="") or ""),
+                      "name": str(_ci(p, "Name", "CatalogName", default="")), "unit": str(_ci(p, "PackageName", "MeasureId", "Unit", default="") or "")[:50],
                       "quantity": qty, "price": price, "amount": amount,
                       "vat_rate": None if without_vat else vat_rate, "vat_amount": vat_sum or 0, "total": total})
     base = round(sum(x["amount"] or 0 for x in items), 2)
@@ -474,3 +474,67 @@ def mentions(text: str, number: str | None) -> bool:
 
 __all__ = ["classify", "split_clauses", "parse_contract", "parse_supplement", "parse_primary", "parse_esf_json",
            "parse_esf_text", "find_inns", "same_number", "mentions", "digits", "date"]
+
+
+def didox_json_kind(obj) -> str:
+    """Вид документа JSON из архива Didox/роуминга: invoice | act | waybill | other."""
+    if not isinstance(obj, dict):
+        return "other"
+    if isinstance(obj.get("data"), dict):
+        obj = obj["data"]
+    if _ci(obj, "FacturaDoc") or _ci(obj, "FacturaNo"):
+        return "invoice"
+    if _ci(obj, "ActDoc"):
+        return "act"
+    if _ci(obj, "WaybillDoc"):
+        return "waybill"
+    return "other"
+
+
+def parse_act_json(obj) -> dict:
+    """Акт выполненных работ/оказанных услуг из роуминга (ActDoc, ProductList.Products: Count, Summa — цена без НДС,
+    TotalSum — сумма с НДС). НДС по строке = TotalSum − Count×Summa (ставка в документе не передаётся)."""
+    ad = _ci(obj, "ActDoc", default={}) or {}
+    cd = _ci(obj, "ContractDoc", default={}) or {}
+    pl = _ci(obj, "ProductList", default={}) or {}
+    items = []
+    for i, p in enumerate(_ci(pl, "Products", default=[]) or [], start=1):
+        qty, price, total = to_number(_ci(p, "Count")), to_number(_ci(p, "Summa")), to_number(_ci(p, "TotalSum"))
+        amount = round(qty * price, 2) if qty is not None and price is not None else None
+        if qty == 0 and total is not None:  # количество не указано — сумма строки = итог
+            amount = None
+        vat = round(total - amount, 2) if total is not None and amount is not None else None
+        items.append({"name": str(_ci(p, "Name", "CatalogName", default="")), "unit": str(_ci(p, "PackageName", "MeasureId", default="") or "")[:50],
+                      "quantity": qty or None, "price": price, "amount": amount, "vat_rate": None, "vat_amount": vat, "total": total})
+    total = round(sum(x["total"] or 0 for x in items), 2)
+    base = round(sum((x["amount"] if x["amount"] is not None else (x["total"] or 0)) for x in items), 2)
+    return {"doc_type": "act_services", "number": str(_ci(ad, "ActNo", default="") or "").strip(), "date": to_date(_ci(ad, "ActDate")),
+            "text": _ci(ad, "ActText"), "contract_number": _ci(cd, "ContractNo"), "contract_date": to_date(_ci(cd, "ContractDate")),
+            "external_id": _ci(obj, "ActId"), "seller_inn": norm_inn(_ci(obj, "SellerTin")), "buyer_inn": norm_inn(_ci(obj, "BuyerTin")),
+            "seller_name": _ci(obj, "SellerName"), "buyer_name": _ci(obj, "BuyerName"), "items": items,
+            "amount_without_vat": base, "vat_amount": round(total - base, 2), "total_amount": total}
+
+
+def parse_waybill_json(obj) -> dict:
+    """Товарно-транспортная накладная (ТТН) из роуминга: грузоотправитель — продавец, грузополучатель — покупатель."""
+    wd = _ci(obj, "WaybillDoc", default={}) or {}
+    cd = _ci(obj, "ContractDoc", default={}) or {}
+    consignor, consignee = _ci(obj, "Consignor", default={}) or {}, _ci(obj, "Consignee", default={}) or {}
+    items = []
+    for way in ("Roadway", "Railway", "Airway", "Shipway"):
+        w = _ci(obj, way)
+        if not isinstance(w, dict):
+            continue
+        for g in _ci(w, "ProductGroups", default=[]) or []:
+            for p in _ci(_ci(g, "ProductInfo", default={}), "Products", default=[]) or []:
+                qty, price, amount = to_number(_ci(p, "Amount")), to_number(_ci(p, "Price")), to_number(_ci(p, "DeliverySum"))
+                items.append({"name": str(_ci(p, "ProductName", "CatalogName", default="")),
+                              "unit": str(_ci(p, "PackageName", default="") or "")[:50], "quantity": qty, "price": price,
+                              "amount": amount, "vat_rate": None, "vat_amount": None, "total": amount})
+    total = round(sum(x["amount"] or 0 for x in items), 2)
+    return {"doc_type": "waybill", "number": str(_ci(wd, "WaybillNo", default="") or "").strip(), "date": to_date(_ci(wd, "WaybillDate")),
+            "text": None, "contract_number": _ci(cd, "ContractNo"), "contract_date": to_date(_ci(cd, "ContractDate")),
+            "external_id": _ci(obj, "WaybillLocalId", "WaybillId"),
+            "seller_inn": norm_inn(_ci(consignor, "TinOrPinfl", "Tin")), "buyer_inn": norm_inn(_ci(consignee, "TinOrPinfl", "Tin")),
+            "seller_name": _ci(consignor, "Name"), "buyer_name": _ci(consignee, "Name"), "items": items,
+            "amount_without_vat": total, "vat_amount": None, "total_amount": total}

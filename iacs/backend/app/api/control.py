@@ -127,7 +127,7 @@ def report(key: str, format: str = "json", ctx: OrgContext = Depends(org_reader)
 
 IMPORT_KINDS = {
     "didox_registry": "Реестр ЭСФ из Didox (Excel/CSV)",
-    "esf_json": "ЭСФ в формате JSON (soliq/Didox)",
+    "esf_json": "ЭСФ, акты, ТТН: JSON или архив документов Didox (ZIP)",
     "bank_statement": "Банковская выписка (Excel/CSV)",
     "counterparties": "Справочник контрагентов из 1С (Excel/CSV)",
     "contracts": "Справочник договоров из 1С (Excel/CSV)",

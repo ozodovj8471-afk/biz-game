@@ -65,7 +65,7 @@ export function Counterparties() {
         onRow={(r) => ({ onClick: () => nav(`/counterparties/${r.id}`), className: "clickable" })}
         columns={[
           { title: "Наименование", dataIndex: "name", sorter: (a, b) => a.name.localeCompare(b.name) },
-          { title: "ИНН", dataIndex: "inn", width: 140 },
+          { title: "ИНН", dataIndex: "inn", width: 140, render: (v, r) => r.pinfl ? <>{v}<br /><small>ПИНФЛ {r.pinfl}</small></> : v },
           { title: "НДС", dataIndex: "vat_payer", width: 90, render: (v) => (v === true ? "да" : v === false ? "нет" : "?") },
           { title: "Резидент", dataIndex: "is_resident", width: 100, render: (v, r) => (v ? "да" : <Tag color="purple">нерезидент · {r.country}</Tag>) },
           { title: "Статус", dataIndex: "status", width: 200, render: (s) => <Tag color={CP_STATUSES[s]?.[1]}>{CP_STATUSES[s]?.[0] || s}</Tag> },
@@ -101,7 +101,7 @@ export function CounterpartyCard() {
       <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={14}>
           <Card size="small" title="Реквизиты">
-            <KV items={[["ИНН", c.inn], ["Плательщик НДС", c.vat_payer === null ? "не известно" : c.vat_payer ? "да" : "нет"],
+            <KV items={[["ИНН", c.pinfl ? `${c.inn} (ПИНФЛ ${c.pinfl})` : c.inn], ["Плательщик НДС", c.vat_payer === null ? "не известно" : c.vat_payer ? "да" : "нет"],
               ["Рег. код НДС", c.vat_reg_code], ["Резидент", c.is_resident ? "да" : `нет (${c.country || "?"})`],
               ["Р/с", c.bank_account], ["МФО / банк", [c.bank_mfo, c.bank_name].filter(Boolean).join(" · ")],
               ["Адрес", c.address], ["Контакты", [c.contact_person, c.phone, c.email].filter(Boolean).join(", ")]]} />

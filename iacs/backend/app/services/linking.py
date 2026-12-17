@@ -17,7 +17,22 @@ def find_counterparty(ctx, inn: str | None) -> Counterparty | None:
     inn = norm_inn(inn)
     if not inn:
         return None
-    return ctx.db.scalar(select(Counterparty).where(Counterparty.organization_id == ctx.org_id, Counterparty.inn == inn))
+    cp = ctx.db.scalar(select(Counterparty).where(Counterparty.organization_id == ctx.org_id, Counterparty.inn == inn))
+    if cp is None and len(inn) == 14:
+        cp = ctx.db.scalar(select(Counterparty).where(Counterparty.organization_id == ctx.org_id, Counterparty.pinfl == inn))
+    return cp
+
+
+def remember_pinfl(ctx, cp: Counterparty | None, tin: str | None, why: str) -> None:
+    """Документ найден по ID в роуминге, но в нём указан 14-значный ПИНФЛ, а у контрагента — 9-значный ИНН:
+    это одно лицо (ИП/физлицо). ПИНФЛ сохраняется в карточке (с записью в журнале), чтобы следующие документы находили её."""
+    tin = norm_inn(tin)
+    if not cp or not tin or len(tin) != 14 or tin == cp.inn or cp.pinfl or len(cp.inn or "") != 9:
+        return
+    if find_counterparty(ctx, tin):
+        return  # ПИНФЛ уже принадлежит другой карточке — не объединяем автоматически
+    audit.log(ctx, "update", "counterparty", cp.id, cp.name, {"pinfl": [None, tin]}, details=why)
+    cp.pinfl = tin
 
 
 def get_or_create_counterparty(ctx, inn: str | None, name: str | None, **extra) -> tuple[Counterparty | None, bool]:

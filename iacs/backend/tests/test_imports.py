@@ -210,3 +210,56 @@ def test_esf_json_zip_after_registry(org):
     assert len(api.get(f"/invoices/{d1['id']}")["items"]) == 1 and d1["verification_status"] == "pending"
     # не ZIP и не JSON — понятная ошибка
     api.post("/imports/esf_json", files={"file": ("x.zip", b"garbage", "application/zip")}, expect=400)
+
+
+def test_didox_document_archive(org):
+    """Архив документов Didox: ZIP из ZIP-ов (JSON + PDF + .p7s). ЭСФ и акты из реестра дополняются строками,
+    акт ИП находится по ID в роуминге, хотя в JSON указан ПИНФЛ (в реестре — ИНН); ПИНФЛ запоминается в карточке."""
+    import json as _json
+    import zipfile
+
+    api, o = org
+    inn, pinfl = next_inn(), "3" + str(next_inn()) + "0001"
+    reg = [["Вх/Исх", "Статус", "Документ (тип)", "Договор (№ от)", "Наименование контрагента", "ИНН контрагента", "Номер документа",
+            "Дата документа", "Сумма без НДС", "Сумма НДС", "Сумма с НДС", "ID у роуминга"],
+           ["Вх.", "Подписан", "Счет-фактура без акта", "1 от 01.01.2026", "IP TEST", inn, "8", "2026-11-23", 1000.0, "без НДС", 1000.0, "f" * 24],
+           ["Вх.", "Подписан", "Акт", "1 от 01.01.2026", "IP TEST", inn, "8", "2026-11-23", 1000.0, "без НДС", 1000.0, "a" * 24]]
+    assert upload(api, "didox_registry", reg)["stats"]["primary_created"] == 1
+    esf = {"facturaid": "f" * 24, "facturadoc": {"facturano": "8", "facturadate": "2026-11-23"}, "sellertin": pinfl, "buyertin": o["inn"],
+           "contractdoc": {"contractno": "1", "contractdate": "2026-01-01"},
+           "productlist": {"products": [{"ordno": 1, "name": "Услуги по разработке сайта", "packagename": "услуга (сум)", "count": "1",
+                                         "summa": "1000", "deliverysum": "1000", "vatrate": "0", "vatsum": "0",
+                                         "deliverysumwithvat": "1000", "withoutvat": True}]}}
+    act = {"actid": "a" * 24, "actdoc": {"actno": "8", "actdate": "2026-11-23", "acttext": "Работы выполнены полностью"},
+           "contractdoc": {"contractno": "1", "contractdate": "2026-01-01"}, "sellertin": pinfl, "buyertin": o["inn"],
+           "sellername": "IP TEST", "productlist": {"products": [{"ordno": 1, "name": "Услуги по разработке сайта", "count": "1",
+                                                                  "summa": "1000", "totalsum": "1000"}]}}
+    other = {"documentid": "x" * 24, "document": {"documentno": "9"}, "sellertin": inn, "buyertin": o["inn"]}
+
+    def inner(name, doc):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr(f"{name}.json", _json.dumps(doc))
+            z.writestr(f"{name}.pdf", b"%PDF-1.4 stub")
+            z.writestr(f"{name}-1.p7s", b"sig")
+            z.writestr("readme.txt", "Didox")
+        return b.getvalue()
+
+    outer = io.BytesIO()
+    with zipfile.ZipFile(outer, "w") as z:
+        z.writestr("esf-8.zip", inner("E", esf))
+        z.writestr("act-8.zip", inner("A", act))
+        z.writestr("other-9.zip", inner("O", other))
+    r = api.post("/imports/esf_json", files={"file": ("archive.zip", outer.getvalue(), "application/zip")})
+    assert r["stats"] == {"created": 0, "existing": 1, "lines_added": 1, "primary_lines_added": 1, "other_skipped": 1}, r
+    assert not r["errors"], r
+    cps = api.get("/counterparties")
+    cps = cps["items"] if isinstance(cps, dict) else cps
+    assert len(cps) == 1 and cps[0]["inn"] == inn and cps[0]["pinfl"] == pinfl  # без дубля контрагента
+    prim = api.get("/primary-documents")
+    assert len(prim) == 1 and len(prim[0]["items"]) == 1 and prim[0]["external_id"] == "a" * 24
+    inv = api.get("/invoices")[0]
+    api.post(f"/invoices/{inv['id']}/verify", {"use_ai": False})
+    d = api.get(f"/invoices/{inv['id']}")
+    codes = {f["code"] for f in d["latest_run"]["findings"]}
+    assert d["primary_links"] and not any(c.startswith("missing_") for c in codes) and "primary_items_mismatch" not in codes, codes

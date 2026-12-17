@@ -175,6 +175,7 @@ class PrimaryDocument(Base, OrgMixin, TimestampMixin, ArchiveMixin):
     total_amount: Mapped[float | None] = mapped_column(Money)
     currency: Mapped[str] = mapped_column(String(3), default="UZS")
     signed: Mapped[bool] = mapped_column(Boolean, default=True)
+    external_id: Mapped[str | None] = mapped_column(String(64), index=True)  # ID документа в роуминге (Didox)
     description: Mapped[str | None] = mapped_column(Text)
     file_id: Mapped[int | None] = mapped_column(ForeignKey("stored_files.id"))
     text: Mapped[str | None] = mapped_column(Text)

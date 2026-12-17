@@ -112,6 +112,7 @@ class Counterparty(Base, OrgMixin, TimestampMixin, ArchiveMixin):
     __table_args__ = (UniqueConstraint("organization_id", "inn"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     inn: Mapped[str | None] = mapped_column(String(14), index=True)
+    pinfl: Mapped[str | None] = mapped_column(String(14), index=True)  # ПИНФЛ ИП/физлица, если в карточке 9-значный ИНН
     name: Mapped[str] = mapped_column(String(500), index=True)
     address: Mapped[str | None] = mapped_column(Text)
     phone: Mapped[str | None] = mapped_column(String(100))

@@ -540,8 +540,15 @@ class Checker:
                     # ЭСФ из реестра без строк: характер операции (товары/услуги) не известен — подходит любой первичный документ
                     required = {"primary_any"}
                 else:
-                    names = " ".join(i.name.lower() for i in inv.items)
-                    required = {"act_services"} if any(w in names for w in ("услуг", "консульт", "xizmat")) else {"waybill"}
+                    # без договора характер операции определяется по единицам и наименованиям строк ЭСФ;
+                    # если признаков нет — подходит любой первичный документ
+                    words = " ".join(f"{i.unit or ''} {i.name}".lower() for i in inv.items)
+                    if any(w in words for w in ("услуг", "консульт", "xizmat", "работ")):
+                        required = {"act_services"}
+                    elif any(f" {w}" in f" {(i.unit or '').lower()}" for i in inv.items for w in ("шт", "dona", "кг", "kg", "литр", "litr", "метр", "tonna", "тонн", "упак")):
+                        required = {"waybill"}
+                    else:
+                        required = {"primary_any"}
         have = {d.doc_type for d in docs}
         for r in sorted(required):
             ok = r in have or (r in ACT_TYPES and have & ACT_TYPES) or (r == "primary_any" and bool(have))
